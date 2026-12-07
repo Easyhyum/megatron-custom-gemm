@@ -9,6 +9,9 @@
 ARG BASE_IMAGE=nvcr.io/nvidia/pytorch:26.04-py3
 FROM ${BASE_IMAGE}
 
+# Parallel build jobs for every compile step (must stay <= 4)
+ARG BUILD_JOBS=4
+
 ARG MEGATRON_REPO=https://github.com/NVIDIA/Megatron-LM.git
 # Branch, tag or commit SHA; build.sh passes the submodule commit
 ARG MEGATRON_REF=main
@@ -28,12 +31,12 @@ ARG CUTLASS_REF=main
 #  - UV_CONCURRENT_BUILDS        : uv builds one source package at a time
 # Arch is restricted to SM120 only, which also shortens any compile.
 # ---------------------------------------------------------------------------
-ENV MAX_JOBS=4 \
+ENV MAX_JOBS=${BUILD_JOBS} \
     NVTE_BUILD_THREADS_PER_JOB=1 \
-    CMAKE_BUILD_PARALLEL_LEVEL=4 \
-    MAKEFLAGS=-j4 \
+    CMAKE_BUILD_PARALLEL_LEVEL=${BUILD_JOBS} \
+    MAKEFLAGS=-j${BUILD_JOBS} \
     UV_CONCURRENT_BUILDS=1 \
-    UV_CONCURRENT_INSTALLS=4 \
+    UV_CONCURRENT_INSTALLS=${BUILD_JOBS} \
     TORCH_CUDA_ARCH_LIST=12.0 \
     NVTE_CUDA_ARCHS=120 \
     UV_SYSTEM_PYTHON=1 \
@@ -68,7 +71,7 @@ RUN uv pip install --group build \
     && uv pip install --no-build-isolation -e ".[${MCORE_EXTRAS}]"
 
 # Pre-build Megatron's C++ dataset helpers (otherwise compiled at first run)
-RUN if [ -f megatron/core/datasets/Makefile ]; then make -C megatron/core/datasets -j4; fi
+RUN if [ -f megatron/core/datasets/Makefile ]; then make -C megatron/core/datasets -j${MAX_JOBS}; fi
 
 # The host's Megatron-LM checkout is bind-mounted over /workspace/Megatron-LM at run time
 # (see run.sh). The editable install above only pins the dependencies; keep the host
