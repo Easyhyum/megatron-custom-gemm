@@ -1,0 +1,29 @@
+# Python / build artifacts (custom_gemm editable build writes here)
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.so
+*.o
+
+# Experiment outputs (keep scripts/configs, not results)
+experiments/**/logs/
+experiments/**/*.nsys-rep
+experiments/**/*.ncu-rep
+experiments/**/*.sqlite
+*.log
+results/
+
+# Large data never goes in git (mounted from ~/megatron/data, ~/megatron/checkpoints)
+data/
+checkpoints/
+*.pt
+*.safetensors
+*.bin
+*.idx
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
