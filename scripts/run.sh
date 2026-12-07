@@ -5,14 +5,14 @@
 #    source changes stay under git on the host. Data/checkpoints live outside the repo.
 #
 # Usage: scripts/run.sh                       # GPU 3 (default)
-#        GPUS='"device=2"' NAME=megatron-dev-g2 scripts/run.sh
+#        GPUS='"device=2"' NAME=easyhyum-megatron-gemm-g2 scripts/run.sh
 # GPU index = host nvidia-smi index; inside the container it appears as cuda:0.
-# To change GPUs or mounts, remove the container first: docker rm megatron-dev
+# To change GPUs or mounts, remove the container first: docker rm easyhyum-megatron-gemm
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=${IMAGE:-megatron-sm120}
-NAME=${NAME:-megatron-dev}
+IMAGE=${IMAGE:-easyhyum/megatron-custom-gemm}
+NAME=${NAME:-easyhyum-megatron-gemm}
 GPUS=${GPUS:-'"device=3"'}
 DATA_DIR=${DATA_DIR:-$HOME/megatron/data}
 CKPT_DIR=${CKPT_DIR:-$HOME/megatron/checkpoints}

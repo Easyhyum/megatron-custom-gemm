@@ -24,7 +24,7 @@ compute-bound인 학습 GEMM에서 MMA 처리율은 유지하고, 메모리 로�
 |---|---|
 | GPU | RTX PRO 6000 Blackwell Server Edition, SM120, 96GB, 600W |
 | 호스트 | Driver 595.99.02 (CUDA 13.2), Docker 29.2.1, NVIDIA Container Toolkit 1.19.1 |
-| 이미지 | `megatron-sm120` (`nvcr.io/nvidia/pytorch:26.04-py3` 기반, CUTLASS는 `/opt/cutlass`) |
+| 이미지 | `easyhyum/megatron-custom-gemm` (`nvcr.io/nvidia/pytorch:26.04-py3` 기반, CUTLASS는 `/opt/cutlass`) |
 | repo | `megatron-custom-gemm` (`scripts/build.sh`, `scripts/run.sh`, `kernels/`) |
 | 대상 arch | `-gencode=arch=compute_120a,code=sm_120a` |
 

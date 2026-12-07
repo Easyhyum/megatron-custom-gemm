@@ -90,14 +90,14 @@ scripts/build.sh
 ```bash
 nvidia-smi
 scripts/run.sh                                         # 기본: GPU 3번
-GPUS='"device=2"' NAME=megatron-dev-g2 scripts/run.sh  # 다른 GPU를 쓸 때
+GPUS='"device=2"' NAME=easyhyum-megatron-gemm-g2 scripts/run.sh  # 다른 GPU를 쓸 때
 ```
 
 - 컨테이너는 지워지지 않는다. 같은 명령을 다시 실행하면 기존 컨테이너에 붙는다.
 - `Megatron-LM/`, `kernels/`, `experiments/`는 호스트의 repo가 그대로 연결된다. 수정과 git 작업은 호스트에서 한다.
 - 컨테이너 안에서는 고른 GPU가 `cuda:0`으로 보인다.
 - 데이터와 체크포인트는 repo 밖의 `~/megatron/data`, `~/megatron/checkpoints`에 둔다.
-- GPU나 마운트를 바꾸려면 `docker rm megatron-dev`로 지우고 다시 만든다.
+- GPU나 마운트를 바꾸려면 `docker rm easyhyum-megatron-gemm`로 지우고 다시 만든다.
 
 ## 5. 컨테이너 안에서 초기 설정
 
@@ -146,7 +146,7 @@ git add Megatron-LM && git commit -m "Bump Megatron-LM: custom_gemm hook" && git
 | 커널 C++/CUDA | 컨테이너에서 `dev_setup.sh` 다시 실행 |
 | `custom_gemm`의 Python | 바로 반영됨 |
 | Megatron 코드 | `Megatron-LM`에서 커밋과 push, 그다음 상위 repo에서 `git add Megatron-LM` 커밋 |
-| Megatron 버전 (의존성이 바뀜) | push한 뒤 `scripts/build.sh`, `docker rm megatron-dev`, `scripts/run.sh` |
+| Megatron 버전 (의존성이 바뀜) | push한 뒤 `scripts/build.sh`, `docker rm easyhyum-megatron-gemm`, `scripts/run.sh` |
 | 베이스 이미지나 CUTLASS 버전 | `BASE_IMAGE=... CUTLASS_REF=... scripts/build.sh` 뒤 컨테이너 다시 만들기 |
 
 다른 서버에서 받을 때:

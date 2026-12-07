@@ -7,7 +7,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=${IMAGE:-megatron-sm120}
+IMAGE=${IMAGE:-easyhyum/megatron-custom-gemm}
 BASE_IMAGE=${BASE_IMAGE:-nvcr.io/nvidia/pytorch:26.04-py3}   # host CUDA 13.2 -> 26.03~26.05
 CUTLASS_REF=${CUTLASS_REF:-main}                              # pin to a tag verified with this CUDA
 MCORE_EXTRAS=${MCORE_EXTRAS:-training}
