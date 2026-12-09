@@ -16,12 +16,21 @@ NAME=${NAME:-easyhyum-megatron-gemm}
 GPUS=${GPUS:-'"device=3"'}
 DATA_DIR=${DATA_DIR:-$HOME/megatron/data}
 CKPT_DIR=${CKPT_DIR:-$HOME/megatron/checkpoints}
+# Personal Claude Code state (sessions, memory, login) kept outside the container and outside
+# the host's own ~/.claude. Mounted only if the folder exists.
+CLAUDE_DIR=${CLAUDE_DIR:-$HOME/megatron/claude-easyhyum}
 
 if [ ! -e "$REPO_ROOT/Megatron-LM/.git" ]; then
   echo "Megatron-LM submodule is missing. Run: git submodule update --init" >&2
   exit 1
 fi
 mkdir -p "$DATA_DIR" "$CKPT_DIR" "$HOME/.cache/huggingface"
+EXTRA=()
+# repo metadata, so git works inside the container (Megatron-LM is a submodule: its gitdir is ../.git/modules)
+EXTRA+=(-v "$REPO_ROOT/.git":/workspace/.git)
+if [ -d "$CLAUDE_DIR/.claude" ]; then
+  EXTRA+=(-v "$CLAUDE_DIR/.claude":/root/.claude -e CLAUDE_CONFIG_DIR=/root/.claude)
+fi
 
 if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
   echo "[run] attaching to existing container $NAME"
@@ -42,4 +51,5 @@ docker run --gpus "$GPUS" -it \
   -v "$DATA_DIR":/workspace/data \
   -v "$CKPT_DIR":/workspace/checkpoints \
   -v "$HOME/.cache/huggingface":/root/.cache/huggingface \
+  "${EXTRA[@]}" \
   "$IMAGE" bash
