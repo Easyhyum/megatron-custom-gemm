@@ -1,0 +1,36 @@
+SINGLE (5 s warm-up, 100 launches, 50 ms idle before each): TFLOPS max/mean/median/min, clock before launch, power, temp
+oproj  base            PASS max=367.7 mean=344.8 median=343.7 min=327.9  rel(median)=1.000 rel(mean)=1.000  clk=2417 P=155 T=54
+oproj  g2s3_s2r        PASS max=357.7 mean=349.8 median=350.2 min=332.6  rel(median)=1.019 rel(mean)=1.015  clk=2414 P=167 T=65
+oproj  base_sm         PASS max=363.7 mean=349.6 median=349.8 min=335.0  rel(median)=1.018 rel(mean)=1.014  clk=2414 P=163 T=65
+oproj  g2s3_s2r_sm     PASS max=364.7 mean=348.4 median=349.2 min=334.9  rel(median)=1.016 rel(mean)=1.010  clk=2415 P=163 T=65
+down   base            PASS max=382.8 mean=379.9 median=380.0 min=374.2  rel(median)=1.000 rel(mean)=1.000  clk=2403 P=176 T=65
+down   g2s3_s2r        PASS max=385.5 mean=379.4 median=380.0 min=368.6  rel(median)=1.000 rel(mean)=0.999  clk=2406 P=182 T=65
+down   base_sm         PASS max=383.6 mean=379.4 median=379.3 min=375.6  rel(median)=0.998 rel(mean)=0.999  clk=2406 P=174 T=65
+down   g2s3_s2r_sm     PASS max=385.7 mean=379.9 median=379.8 min=374.8  rel(median)=0.999 rel(mean)=1.000  clk=2406 P=170 T=65
+down   g2s3_s2r_rerun  PASS max=389.0 mean=383.8 median=384.0 min=378.1  rel(median)=1.011 rel(mean)=1.010  clk=2410 P=161 T=52
+upgate base            PASS max=407.4 mean=405.8 median=406.0 min=401.8  rel(median)=1.000 rel(mean)=1.000  clk=2408 P=172 T=65
+upgate g2s3_s2r        PASS max=406.0 mean=401.9 median=401.9 min=397.0  rel(median)=0.990 rel(mean)=0.990  clk=2407 P=176 T=65
+upgate base_sm         PASS max=407.4 mean=404.5 median=404.6 min=398.9  rel(median)=0.997 rel(mean)=0.997  clk=2408 P=177 T=66
+upgate g2s3_s2r_sm     PASS max=405.6 mean=402.4 median=402.7 min=395.6  rel(median)=0.992 rel(mean)=0.992  clk=2407 P=173 T=66
+lmhead base            PASS max=418.9 mean=417.8 median=417.9 min=414.5  rel(median)=1.000 rel(mean)=1.000  clk=2396 P=246 T=67
+lmhead g2s3_s2r        PASS max=418.4 mean=417.2 median=417.3 min=414.6  rel(median)=0.999 rel(mean)=0.999  clk=2394 P=246 T=67
+lmhead base_sm         PASS max=417.2 mean=416.3 median=416.5 min=414.0  rel(median)=0.997 rel(mean)=0.996  clk=2397 P=251 T=66
+lmhead g2s3_s2r_sm     PASS max=417.2 mean=416.2 median=416.3 min=413.7  rel(median)=0.996 rel(mean)=0.996  clk=2398 P=249 T=66
+BURST (80 s continuous): TFLOPS avg over 80 s / saturated 60-80 s, clock avg/sat, power sat, temp sat/max, first second
+oproj  base            avg=366.9 sat=364.7 rel(avg)=1.000 rel(sat)=1.000  clk avg=2305 sat=2290  P_sat=600.1 T_sat=81 T_max=82  1st s: 374.8 @2379MHz  T/MHz_sat=0.1592 thr={'0x0'}
+oproj  g2s3_s2r        avg=364.2 sat=363.7 rel(avg)=0.993 rel(sat)=0.997  clk avg=2291 sat=2286  P_sat=600.0 T_sat=82 T_max=83  1st s: 369.8 @2357MHz  T/MHz_sat=0.1591 thr={'0x0'}
+oproj  base_sm         avg=364.4 sat=363.1 rel(avg)=0.993 rel(sat)=0.996  clk avg=2294 sat=2287  P_sat=600.1 T_sat=83 T_max=83  1st s: 371.5 @2370MHz  T/MHz_sat=0.1588 thr={'0x0'}
+oproj  g2s3_s2r_sm     avg=364.2 sat=362.3 rel(avg)=0.993 rel(sat)=0.993  clk avg=2293 sat=2280  P_sat=600.0 T_sat=83 T_max=83  1st s: 370.4 @2369MHz  T/MHz_sat=0.1589 thr={'0x0'}
+down   base            avg=363.1 sat=362.0 rel(avg)=1.000 rel(sat)=1.000  clk avg=2150 sat=2145  P_sat=601.4 T_sat=80 T_max=80  1st s: 369.2 @2266MHz  T/MHz_sat=0.1688 thr={'0x0'}
+down   g2s3_s2r        avg=362.2 sat=361.3 rel(avg)=0.998 rel(sat)=0.998  clk avg=2142 sat=2134  P_sat=600.7 T_sat=80 T_max=80  1st s: 367.3 @2250MHz  T/MHz_sat=0.1693 thr={'0x0'}
+down   base_sm         avg=360.6 sat=359.6 rel(avg)=0.993 rel(sat)=0.993  clk avg=2138 sat=2130  P_sat=600.1 T_sat=80 T_max=80  1st s: 367.0 @2253MHz  T/MHz_sat=0.1688 thr={'0x0'}
+down   g2s3_s2r_sm     avg=361.5 sat=360.6 rel(avg)=0.996 rel(sat)=0.996  clk avg=2139 sat=2132  P_sat=600.0 T_sat=80 T_max=80  1st s: 367.1 @2261MHz  T/MHz_sat=0.1692 thr={'0x0'}
+down   g2s3_s2r_rerun  avg=365.2 sat=362.5 rel(avg)=1.006 rel(sat)=1.001  clk avg=2159 sat=2142  P_sat=598.2 T_sat=79 T_max=79  1st s: 373.9 @2279MHz  T/MHz_sat=0.1692 thr={'0x0'}
+upgate base            avg=380.2 sat=379.4 rel(avg)=1.000 rel(sat)=1.000  clk avg=2171 sat=2167  P_sat=599.9 T_sat=81 T_max=82  1st s: 386.3 @2280MHz  T/MHz_sat=0.1751 thr={'0x0'}
+upgate g2s3_s2r        avg=375.2 sat=374.1 rel(avg)=0.987 rel(sat)=0.986  clk avg=2172 sat=2166  P_sat=600.0 T_sat=81 T_max=82  1st s: 382.1 @2280MHz  T/MHz_sat=0.1727 thr={'0x0'}
+upgate base_sm         avg=379.9 sat=378.6 rel(avg)=0.999 rel(sat)=0.998  clk avg=2167 sat=2159  P_sat=599.9 T_sat=81 T_max=82  1st s: 386.4 @2284MHz  T/MHz_sat=0.1753 thr={'0x0'}
+upgate g2s3_s2r_sm     avg=378.1 sat=377.4 rel(avg)=0.994 rel(sat)=0.995  clk avg=2163 sat=2160  P_sat=600.1 T_sat=81 T_max=82  1st s: 382.8 @2266MHz  T/MHz_sat=0.1747 thr={'0x0'}
+lmhead base            avg=384.7 sat=383.5 rel(avg)=1.000 rel(sat)=1.000  clk avg=2148 sat=2139  P_sat=600.0 T_sat=81 T_max=81  1st s: 390.9 @2250MHz  T/MHz_sat=0.1793 thr={'0x0'}
+lmhead g2s3_s2r        avg=383.4 sat=381.6 rel(avg)=0.997 rel(sat)=0.995  clk avg=2142 sat=2131  P_sat=600.0 T_sat=81 T_max=81  1st s: 390.1 @2257MHz  T/MHz_sat=0.1791 thr={'0x0'}
+lmhead base_sm         avg=382.3 sat=380.1 rel(avg)=0.994 rel(sat)=0.991  clk avg=2145 sat=2132  P_sat=600.0 T_sat=81 T_max=81  1st s: 389.6 @2258MHz  T/MHz_sat=0.1783 thr={'0x0'}
+lmhead g2s3_s2r_sm     avg=382.5 sat=380.8 rel(avg)=0.994 rel(sat)=0.993  clk avg=2144 sat=2132  P_sat=600.0 T_sat=81 T_max=81  1st s: 389.2 @2258MHz  T/MHz_sat=0.1786 thr={'0x0'}

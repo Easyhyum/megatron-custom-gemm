@@ -1,0 +1,8 @@
+build/
+build_sw/
+build_dbg/
+# the repo root ignores results/ and *.log; keep this kernel's measurement tables, logs and figures
+!results/
+!results/**/*.log
+results/**/*.bin
+test/*/logs/

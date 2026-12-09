@@ -1,0 +1,24 @@
+== 2102
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3945 ms = 394.2 TFLOPS)
+TRACE period=2138.5 ticks (1.050 us), second MMA step ends at 0.556 of the k-block
+TRACE whole stage landed 1.00 k-block (1.050 us) after its first issue: 88.93%
+TRACE whole stage landed 1.56 k-block (1.633 us) after its first issue: 97.82%
+TRACE whole stage landed 2.00 k-block (2.099 us) after its first issue: 99.88%
+TRACE whole stage landed 2.56 k-block (2.683 us) after its first issue: 100.00%
+  GEMM 375.6 TFLOPS, 1.0497 us per k-block
+== 2103
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3993 ms = 392.9 TFLOPS)
+TRACE period=2156.4 ticks (1.061 us), second MMA step ends at 0.567 of the k-block
+TRACE whole stage landed 1.00 k-block (1.061 us) after its first issue: 91.03%
+TRACE whole stage landed 1.57 k-block (1.662 us) after its first issue: 98.50%
+TRACE whole stage landed 2.00 k-block (2.121 us) after its first issue: 99.89%
+TRACE whole stage landed 2.57 k-block (2.723 us) after its first issue: 100.00%
+  GEMM 371.7 TFLOPS, 1.0607 us per k-block
+== 2106
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3095 ms = 419.8 TFLOPS)
+TRACE period=2161.4 ticks (1.066 us), second MMA step ends at 0.553 of the k-block
+TRACE whole stage landed 1.00 k-block (1.066 us) after its first issue: 89.47%
+TRACE whole stage landed 1.55 k-block (1.656 us) after its first issue: 98.07%
+TRACE whole stage landed 2.00 k-block (2.132 us) after its first issue: 99.81%
+TRACE whole stage landed 2.55 k-block (2.721 us) after its first issue: 100.00%
+  GEMM 369.9 TFLOPS, 1.0659 us per k-block

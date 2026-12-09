@@ -1,0 +1,72 @@
+== 1166
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3920 ms = 394.9 TFLOPS)
+TRACE period=2194.4 ticks (1.074 us), late issue point at 0.545 of the k-block (0.585 us)
+TRACE early group: 0.585 us after issue (0.54 k-block) complete 40.30%
+TRACE early group: 1.074 us after issue (1.00 k-block) complete 98.10%
+TRACE early group: 1.659 us after issue (1.54 k-block) complete 99.55%
+TRACE early group: 2.149 us after issue (2.00 k-block) complete 99.82%
+TRACE late group:  0.489 us after issue (0.46 k-block) complete 97.86%
+TRACE late group:  1.074 us after issue (1.00 k-block) complete 99.52%
+TRACE late group:  1.564 us after issue (1.46 k-block) complete 99.81%
+TRACE late group:  2.149 us after issue (2.00 k-block) complete 100.00%
+  GEMM 367.0 TFLOPS, 1.0743 us per k-block
+== 1155
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3066 ms = 420.7 TFLOPS)
+TRACE period=2256.1 ticks (1.099 us), late issue point at 0.526 of the k-block (0.578 us)
+TRACE early group: 0.578 us after issue (0.53 k-block) complete 44.52%
+TRACE early group: 1.099 us after issue (1.00 k-block) complete 98.87%
+TRACE early group: 1.678 us after issue (1.53 k-block) complete 100.00%
+TRACE early group: 2.199 us after issue (2.00 k-block) complete 100.00%
+TRACE late group:  0.521 us after issue (0.47 k-block) complete 70.34%
+TRACE late group:  1.099 us after issue (1.00 k-block) complete 99.46%
+TRACE late group:  1.620 us after issue (1.47 k-block) complete 99.96%
+TRACE late group:  2.199 us after issue (2.00 k-block) complete 100.00%
+  GEMM 358.6 TFLOPS, 1.0994 us per k-block
+== 1154
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3066 ms = 420.8 TFLOPS)
+TRACE period=2485.8 ticks (1.163 us), late issue point at 0.550 of the k-block (0.639 us)
+TRACE early group: 0.639 us after issue (0.55 k-block) complete 47.73%
+TRACE early group: 1.163 us after issue (1.00 k-block) complete 99.48%
+TRACE early group: 1.802 us after issue (1.55 k-block) complete 100.00%
+TRACE early group: 2.325 us after issue (2.00 k-block) complete 100.00%
+TRACE late group:  0.523 us after issue (0.45 k-block) complete 70.00%
+TRACE late group:  1.163 us after issue (1.00 k-block) complete 99.80%
+TRACE late group:  1.686 us after issue (1.45 k-block) complete 99.98%
+TRACE late group:  2.325 us after issue (2.00 k-block) complete 100.00%
+  GEMM 339.1 TFLOPS, 1.1625 us per k-block
+== 1144
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3066 ms = 420.8 TFLOPS)
+TRACE period=2192.0 ticks (1.087 us), late issue point at 0.534 of the k-block (0.581 us)
+TRACE early group: 0.581 us after issue (0.53 k-block) complete 46.64%
+TRACE early group: 1.087 us after issue (1.00 k-block) complete 98.90%
+TRACE early group: 1.668 us after issue (1.53 k-block) complete 100.00%
+TRACE early group: 2.174 us after issue (2.00 k-block) complete 100.00%
+TRACE late group:  0.506 us after issue (0.47 k-block) complete 82.92%
+TRACE late group:  1.087 us after issue (1.00 k-block) complete 99.35%
+TRACE late group:  1.593 us after issue (1.47 k-block) complete 99.96%
+TRACE late group:  2.174 us after issue (2.00 k-block) complete 100.00%
+  GEMM 362.7 TFLOPS, 1.0871 us per k-block
+== 1143
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3066 ms = 420.8 TFLOPS)
+TRACE period=2279.5 ticks (1.111 us), late issue point at 0.520 of the k-block (0.577 us)
+TRACE early group: 0.577 us after issue (0.52 k-block) complete 56.80%
+TRACE early group: 1.111 us after issue (1.00 k-block) complete 99.40%
+TRACE early group: 1.688 us after issue (1.52 k-block) complete 100.00%
+TRACE early group: 2.222 us after issue (2.00 k-block) complete 100.00%
+TRACE late group:  0.534 us after issue (0.48 k-block) complete 76.18%
+TRACE late group:  1.111 us after issue (1.00 k-block) complete 99.55%
+TRACE late group:  1.645 us after issue (1.48 k-block) complete 99.95%
+TRACE late group:  2.222 us after issue (2.00 k-block) complete 100.00%
+  GEMM 354.9 TFLOPS, 1.1110 us per k-block
+== 1133
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3085 ms = 420.1 TFLOPS)
+TRACE period=2297.6 ticks (1.113 us), late issue point at 0.517 of the k-block (0.575 us)
+TRACE early group: 0.575 us after issue (0.52 k-block) complete 69.91%
+TRACE early group: 1.113 us after issue (1.00 k-block) complete 99.52%
+TRACE early group: 1.688 us after issue (1.52 k-block) complete 100.00%
+TRACE early group: 2.226 us after issue (2.00 k-block) complete 100.00%
+TRACE late group:  0.538 us after issue (0.48 k-block) complete 74.92%
+TRACE late group:  1.113 us after issue (1.00 k-block) complete 99.57%
+TRACE late group:  1.651 us after issue (1.48 k-block) complete 99.95%
+TRACE late group:  2.226 us after issue (2.00 k-block) complete 100.00%
+  GEMM 354.2 TFLOPS, 1.1132 us per k-block

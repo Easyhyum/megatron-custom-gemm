@@ -1,0 +1,24 @@
+acc= 1 grid=  1 warps=1: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.63 ns wall per mma per warp, SM rate 12.63 ns per mma -> 0.32 TFLOPS/SM
+acc= 8 grid=  1 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 7.01 ns per mma -> 0.58 TFLOPS/SM
+acc=32 grid=  1 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 7.02 ns per mma -> 0.58 TFLOPS/SM
+acc= 1 grid=  1 warps=2: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.61 ns wall per mma per warp, SM rate 6.31 ns per mma -> 0.65 TFLOPS/SM
+acc= 8 grid=  1 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 3.51 ns per mma -> 1.17 TFLOPS/SM
+acc=32 grid=  1 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 3.50 ns per mma -> 1.17 TFLOPS/SM
+acc= 1 grid=  1 warps=4: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.62 ns wall per mma per warp, SM rate 3.15 ns per mma -> 1.30 TFLOPS/SM
+acc= 8 grid=  1 warps=4: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 1.75 ns per mma -> 2.34 TFLOPS/SM
+acc=32 grid=  1 warps=4: 16.11 cycles per mma per warp (min 16.11 max 16.11), 7.02 ns wall per mma per warp, SM rate 1.75 ns per mma -> 2.33 TFLOPS/SM
+acc= 1 grid=  1 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.91 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.36 TFLOPS/SM
+acc= 8 grid=  1 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.92 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.35 TFLOPS/SM
+acc=32 grid=  1 warps=8: 32.01 cycles per mma per warp (min 32.01 max 32.01), 13.92 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.35 TFLOPS/SM
+acc= 1 grid=188 warps=1: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.63 ns wall per mma per warp, SM rate 12.63 ns per mma -> 0.32 TFLOPS/SM
+acc= 8 grid=188 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 7.03 ns per mma -> 0.58 TFLOPS/SM
+acc=32 grid=188 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 7.02 ns per mma -> 0.58 TFLOPS/SM
+acc= 1 grid=188 warps=2: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.64 ns wall per mma per warp, SM rate 6.32 ns per mma -> 0.65 TFLOPS/SM
+acc= 8 grid=188 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 3.51 ns per mma -> 1.17 TFLOPS/SM
+acc=32 grid=188 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 3.51 ns per mma -> 1.17 TFLOPS/SM
+acc= 1 grid=188 warps=4: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.64 ns wall per mma per warp, SM rate 3.16 ns per mma -> 1.30 TFLOPS/SM
+acc= 8 grid=188 warps=4: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 1.76 ns per mma -> 2.33 TFLOPS/SM
+acc=32 grid=188 warps=4: 16.11 cycles per mma per warp (min 16.11 max 16.11), 7.03 ns wall per mma per warp, SM rate 1.76 ns per mma -> 2.33 TFLOPS/SM
+acc= 1 grid=188 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.94 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.35 TFLOPS/SM
+acc= 8 grid=188 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.95 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.35 TFLOPS/SM
+acc=32 grid=188 warps=8: 32.01 cycles per mma per warp (min 32.01 max 32.02), 13.95 ns wall per mma per warp, SM rate 1.74 ns per mma -> 2.35 TFLOPS/SM

@@ -1,0 +1,6 @@
+check: PASS (max rel err 0.000e+00 vs cuBLAS; cuBLAS median 1.3066 ms = 420.7 TFLOPS)
+mode=gemm mnk=8192,16384,2048 tile=128x256x32 stages=4 k1=1 k2=1 method=conflict wavefront/instr=4
+  CTAs=4096 threads=256 smem=98368B blocks/SM=1 SMs=188
+  time median=1.3284 ms  min=1.3238 ms  (50 iters)
+  GEMM 413.8 TFLOPS, 0.9527 us per k-block
+FREQ trace: 100 runs written to /workspace/kernels/throttle_gemm/results/freq_2026-12-08/ft_upgate_base.bin (per run: t0 ns, kernel ns, n, step, n x (globaltimer ns, clock64))

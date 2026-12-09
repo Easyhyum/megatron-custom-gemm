@@ -1,0 +1,19 @@
+Delay modes (--stagger 4DNN), up+gate 8192x16384x2048, short runs, 2026-12-07
+
+1) no-load control (main-loop cp.async masked off), TFLOPS x3
+   0     load 413.8 414.6 414.3   noload 399.2 400.4 399.8
+   2024  load 398.2 400.4 401.6   noload 410.0 412.7 413.6
+   4124  load 356.0 357.0 356.2   noload 415.6 404.0 415.2
+   4224  load 326.0 326.7 327.0   noload 414.2 414.3 414.0
+   4424  load 347.9 348.1 347.7   noload 412.7 412.7 413.2
+   4624  load 304.9 304.7 305.1   noload 413.3 413.9 413.9
+   4724  load 296.7 296.9 297.2   noload 413.0 413.7 413.8
+   -> the code of the delay modes costs nothing; the loss needs real loads.
+
+2) diagnostic build -DTG_DELAY_WAIT=2 (kernel does not wait for the stage that is due)
+   2024 PASS 381; 4124/4224/4424/4624/4724/4402/4206 FAIL (rel err 0.3-0.5) at 386-387; 4648 FAIL at 380-402
+   -> without the wait the speed is back but the data is not there: copies issued less than
+      1.0 k-block before the deadline have not landed at the deadline.
+
+First attempt (one commit group per stage + cp.async.wait_group 0) was 290-325 TFLOPS for every
+delay; replaced by commit at the stage boundary and at the stock point + wait_group 1.

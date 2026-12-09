@@ -1,0 +1,15 @@
+3-way split (--stagger 2003 / trace 102003), up+gate 8192x16384x2048, one short run each (2026-12-08)
+landing = share of one stage landing per quarter of the k-block; latency = k-block after issue (50% / 90%)
+config                 TFLOPS(short)  part0(A) 50/90   part1(B) 50/90   part2(B) 50/90   landed quarters
+k1=1 (no conflict)     ~386           0.34/0.47        0.26/0.76        0.22/0.41        0.23 0.28 0.29 0.21
+conflict k1=2, A+B     -              0.34/0.47        0.26/0.76        0.41/0.41        0.27 0.29 0.27 0.18
+control  k1=2, A+B     -              0.34/0.47        0.26/0.76        0.41/0.41        0.25 0.31 0.26 0.19
+conflict k1=4, A+B     -              1.16/1.22        0.78/1.28        0.94/1.38        0.62 0.01 0.30 0.07
+control  k1=4, A+B     -              0.34/0.47        0.26/0.76        0.41/0.41        0.27 0.28 0.27 0.18
+conflict k1=2, A only  386.3          0.34/0.47        0.26/0.76        0.40/0.40        0.27 0.28 0.27 0.19
+conflict k1=3, A only  353.3          0.72/1.22        0.78/0.85        0.48/0.98        0.48 0.10 0.30 0.12
+conflict k1=4, A only  383.5          0.41/0.53        0.26/0.82        0.21/0.46        0.29 0.23 0.29 0.19
+conflict k1=8, A only  329.6          1.22/1.22        0.75/0.82        0.47/1.03        0.59 0.07 0.28 0.06
+conflict k1=2, B only  386.3          0.34/0.47        0.26/0.76        0.39/0.39        0.28 0.28 0.26 0.19
+conflict k1=4, B only  369.9          0.66/1.16        0.77/1.27        0.47/1.41        0.43 0.13 0.31 0.14
+(trace runs themselves are 5-8 % slower; raw traces in the session scratchpad)
