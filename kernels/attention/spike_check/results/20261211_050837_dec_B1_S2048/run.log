@@ -1,0 +1,5 @@
+decode step: flash_fwd_splitkv_kernel + combine, splits 16, 8 KV caches (layers) visited in turn
+B=1 S=2048  one step = 16.6 us  (60 launches queued per sync)
+pattern: 50 ms ON / 50 ms OFF for 10 s
+GPU idle now; bursts start in 3 s ...
+done: 100 bursts, 311160 steps, ON time 50.4 ms per burst on average, 16.2 us per step inside a burst

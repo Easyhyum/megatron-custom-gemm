@@ -1,0 +1,90 @@
+--- flash_fwd_kernel.h	2026-04-13 23:43:53.000000000 +0000
++++ flash_fwd_kernel.h	2026-12-11 06:25:50.796015590 +0000
+@@ -329,8 +329,8 @@
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
++        // C0: the wait for V that was here moved to just before P.V (see below), so softmax runs while V is still landing.
++        __syncthreads();   // every warp has finished reading K from smem before the next K block overwrites it
+         if (n_block > n_block_min) {
+             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+@@ -364,6 +364,10 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+         // if (cute::thread0()) { print(tOrP); }
++        // C0: wait for V here. If the next K block was issued above it is the newest cp.async group and is left in flight
++        // (wait_group 1); otherwise V is the only group (wait_group 0).
++        if (n_block > n_block_min) { FLASH_NAMESPACE::cp_async_wait<1>(); } else { FLASH_NAMESPACE::cp_async_wait<0>(); }
++        __syncthreads();
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+         // if (cute::thread0()) { print(scores); }
+ 
+@@ -391,8 +395,8 @@
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
++        // C0: the wait for V that was here moved to just before P.V (see below), so softmax runs while V is still landing.
++        __syncthreads();   // every warp has finished reading K from smem before the next K block overwrites it
+         if (n_block > n_block_min) {
+             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+@@ -425,6 +429,10 @@
+         // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
++        // C0: wait for V here. If the next K block was issued above it is the newest cp.async group and is left in flight
++        // (wait_group 1); otherwise V is the only group (wait_group 0).
++        if (n_block > n_block_min) { FLASH_NAMESPACE::cp_async_wait<1>(); } else { FLASH_NAMESPACE::cp_async_wait<0>(); }
++        __syncthreads();
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+     }
+ 
+@@ -890,8 +898,8 @@
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
++        // C0: the wait for V that was here moved to just before P.V (see below), so softmax runs while V is still landing.
++        __syncthreads();   // every warp has finished reading K from smem before the next K block overwrites it
+         // if (tidx == 0 && blockIdx.y == 0 && blockIdx.z == 0) { print(tVsV); }
+         // __syncthreads();
+ 
+@@ -924,6 +932,10 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+ 
++        // C0: wait for V here. If the next K block was issued above it is the newest cp.async group and is left in flight
++        // (wait_group 1); otherwise V is the only group (wait_group 0).
++        if (n_block > n_block_min) { FLASH_NAMESPACE::cp_async_wait<1>(); } else { FLASH_NAMESPACE::cp_async_wait<0>(); }
++        __syncthreads();
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+ 
+         // This check is at the end of the loop since we always have at least 1 iteration
+@@ -960,8 +972,8 @@
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
++        // C0: the wait for V that was here moved to just before P.V (see below), so softmax runs while V is still landing.
++        __syncthreads();   // every warp has finished reading K from smem before the next K block overwrites it
+         if (n_block > n_block_min) {
+             // Advance gK
+             if (block_table == nullptr) {
+@@ -989,6 +1001,10 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+ 
++        // C0: wait for V here. If the next K block was issued above it is the newest cp.async group and is left in flight
++        // (wait_group 1); otherwise V is the only group (wait_group 0).
++        if (n_block > n_block_min) { FLASH_NAMESPACE::cp_async_wait<1>(); } else { FLASH_NAMESPACE::cp_async_wait<0>(); }
++        __syncthreads();
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+     }
+ 

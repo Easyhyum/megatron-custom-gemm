@@ -1,0 +1,32 @@
+# kind  B(batch)  S(sequence length; for dec = KV-cache length)      16 heads, head dim 128, BF16 in every case
+# training forward (causal). Megatron smoke-test size is B=4 S=2048.
+fwd  16   512
+fwd   4  2048
+fwd  16  2048
+fwd   1  8192
+fwd   4  8192
+fwd  16  8192
+# training backward (dot_do_o + main kernel + convert_dq)
+bwd  16   512
+bwd   4  2048
+bwd  16  2048
+bwd   1  8192
+bwd   4  8192
+bwd  16  8192
+# decode step (1 query token against the KV cache)
+dec   1   512
+dec   4   512
+dec  16   512
+dec  64   512
+dec   1  2048
+dec   4  2048
+dec  16  2048
+dec  64  2048
+dec   1  8192
+dec   4  8192
+dec  16  8192
+dec  64  8192
+dec   1 32768
+dec   4 32768
+dec  16 32768
+dec  64 32768

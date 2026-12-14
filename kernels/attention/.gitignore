@@ -1,0 +1,30 @@
+# kernels/attention: what is kept out of git
+
+# Copies of the flash_attn kernel sources. Only the diffs are tracked; make_src.sh recreates these folders.
+fa_trace/src/
+C0/src_a/
+C0/src_b/
+
+# Built binaries (build.sh / build_dec.sh recreate them)
+fa_trace/fa_*
+fa_trace/dec_*
+!fa_trace/dec.cu
+C0/bench_*
+!C0/bench.cu
+spike_check/spike_run
+microbench/mma
+microbench/mma2
+
+# Raw clock64 traces (10 GB, recreated by the trace builds) and build logs
+fa_trace/tr/
+fa_trace/trd/*
+!fa_trace/trd/dec_steps.json
+fa_trace/*.log
+fa_trace/builds*.txt
+fa_trace/bd.txt
+spike_check/logs/
+__pycache__/
+
+# The repository-level .gitignore drops every results/ folder; the ones here are small and are the record of the work.
+!results/
+!results/**

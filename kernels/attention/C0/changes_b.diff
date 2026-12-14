@@ -1,0 +1,159 @@
+--- flash_fwd_kernel.h	2026-04-13 23:43:53.000000000 +0000
++++ flash_fwd_kernel.h	2026-12-11 06:32:06.241485949 +0000
+@@ -329,14 +329,8 @@
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
+-        if (n_block > n_block_min) {
+-            FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+-            // This cp_async_fence needs to be in the if block, otherwise the synchronization
+-            // isn't right and we get race conditions.
+-            cute::cp_async_fence();
+-        }
++        // C0b: wait for V and issue of the next K block moved to just before P.V (see below).
++
+ 
+         // TODO: when we have key_padding_mask we'll need to Check_inf
+         masking_step == 0
+@@ -364,6 +358,16 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+         // if (cute::thread0()) { print(tOrP); }
++        // C0b: the wait for V and the issue of the next K block were moved here from just after Q.K^T,
++        // so mask + softmax run while V is still landing. Order and waits are otherwise unchanged.
++        FLASH_NAMESPACE::cp_async_wait<0>();
++        __syncthreads();
++        if (n_block > n_block_min) {
++            FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
++            // This cp_async_fence needs to be in the if block, otherwise the synchronization
++            // isn't right and we get race conditions.
++            cute::cp_async_fence();
++        }
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+         // if (cute::thread0()) { print(scores); }
+ 
+@@ -391,14 +395,8 @@
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
+-        FLASH_NAMESPACE::cp_async_wait<0>();
+-        __syncthreads();
+-        if (n_block > n_block_min) {
+-            FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+-            // This cp_async_fence needs to be in the if block, otherwise the synchronization
+-            // isn't right and we get race conditions.
+-            cute::cp_async_fence();
+-        }
++        // C0b: wait for V and issue of the next K block moved to just before P.V (see below).
++
+ 
+         mask.template apply_mask</*Causal_mask=*/false>(
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+@@ -425,6 +423,16 @@
+         // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
++        // C0b: the wait for V and the issue of the next K block were moved here from just after Q.K^T,
++        // so mask + softmax run while V is still landing. Order and waits are otherwise unchanged.
++        FLASH_NAMESPACE::cp_async_wait<0>();
++        __syncthreads();
++        if (n_block > n_block_min) {
++            FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
++            // This cp_async_fence needs to be in the if block, otherwise the synchronization
++            // isn't right and we get race conditions.
++            cute::cp_async_fence();
++        }
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+     }
+ 
+@@ -890,11 +898,25 @@
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+ 
++        // C0b: wait for V and issue of the next K block moved to just before P.V (see below).
++
++
++        // We have key_padding_mask so we'll need to Check_inf
++        masking_step == 0
++            ? softmax.template softmax_rescale_o</*Is_first=*/true,  /*Check_inf=*/Is_causal || Is_local || !Is_even_MN>(acc_s, acc_o, params.scale_softmax_log2)
++            : softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_causal || Is_local || !Is_even_MN>(acc_s, acc_o, params.scale_softmax_log2);
++        // if (cute::thread0()) { print(scores_max); print(scores_sum); print(scores); }
++
++        // Convert acc_s from fp32 to fp16/bf16
++        Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
++        // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
++        // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
++        Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
++
++        // C0b: the wait for V and the issue of the next K block were moved here from just after Q.K^T,
++        // so mask + softmax run while V is still landing. Order and waits are otherwise unchanged.
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
+-        // if (tidx == 0 && blockIdx.y == 0 && blockIdx.z == 0) { print(tVsV); }
+-        // __syncthreads();
+-
+         if (n_block > n_block_min) {
+             // Advance gK
+             if (block_table == nullptr) {
+@@ -911,19 +933,6 @@
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
+         }
+-
+-        // We have key_padding_mask so we'll need to Check_inf
+-        masking_step == 0
+-            ? softmax.template softmax_rescale_o</*Is_first=*/true,  /*Check_inf=*/Is_causal || Is_local || !Is_even_MN>(acc_s, acc_o, params.scale_softmax_log2)
+-            : softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_causal || Is_local || !Is_even_MN>(acc_s, acc_o, params.scale_softmax_log2);
+-        // if (cute::thread0()) { print(scores_max); print(scores_sum); print(scores); }
+-
+-        // Convert acc_s from fp32 to fp16/bf16
+-        Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
+-        // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
+-        // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+-        Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+-
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+ 
+         // This check is at the end of the loop since we always have at least 1 iteration
+@@ -960,6 +969,21 @@
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
++        // C0b: wait for V and issue of the next K block moved to just before P.V (see below).
++
++
++        mask.template apply_mask</*Causal_mask=*/false>(
++            acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
++        );
++        softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2);
++
++        Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
++        // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
++        // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
++        Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
++
++        // C0b: the wait for V and the issue of the next K block were moved here from just after Q.K^T,
++        // so mask + softmax run while V is still landing. Order and waits are otherwise unchanged.
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
+         if (n_block > n_block_min) {
+@@ -978,17 +1002,6 @@
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
+         }
+-
+-        mask.template apply_mask</*Causal_mask=*/false>(
+-            acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+-        );
+-        softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2);
+-
+-        Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
+-        // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
+-        // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+-        Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+-
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+     }
+ 

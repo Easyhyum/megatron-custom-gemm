@@ -1,0 +1,5 @@
+training backward: dot_do_o + flash_bwd_dq_dk_dv_loop_seqk_parallel_kernel + convert_dq
+B=4 S=2048  one step = 736.9 us  (1 launches queued per sync)
+pattern: 50 ms ON / 50 ms OFF for 3 s
+GPU idle now; bursts start in 3 s ...
+done: 30 bursts, 2040 steps, ON time 50.5 ms per burst on average, 742.9 us per step inside a burst

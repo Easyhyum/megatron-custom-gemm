@@ -1,0 +1,5 @@
+training forward: flash_fwd_kernel
+B=4 S=2048  one step = 285.4 us  (3 launches queued per sync)
+pattern: 50 ms ON / 50 ms OFF for 3 s
+GPU idle now; bursts start in 3 s ...
+done: 30 bursts, 5274 steps, ON time 50.5 ms per burst on average, 287.3 us per step inside a burst

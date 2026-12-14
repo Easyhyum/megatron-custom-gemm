@@ -1,0 +1,543 @@
+diff flash.h
+--- flash.h	2026-04-13 23:43:53.000000000 +0000
++++ flash.h	2026-12-10 08:31:09.622545322 +0000
+@@ -140,6 +140,9 @@
+ 
+     bool unpadded_lse;  // For varlen paths: LSE is in [nheads, total_seqlen_q] format instead of [b, nheads, seqlen_q].
+     bool seqlenq_ngroups_swapped;  // q has been transposed from (b, 1, (nheads_kv ngroups), d) to (b, ngroups, nheads_kv, d).
++
++    // trace fork: timestamp buffer (nullptr = off), TG_NIT iterations x TG_NPH slots per CTA
++    unsigned long long *__restrict__ tg;
+ };
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////
+diff flash_bwd_kernel.h
+--- flash_bwd_kernel.h	2026-04-13 23:43:53.000000000 +0000
++++ flash_bwd_kernel.h	2026-12-10 08:37:53.810398021 +0000
+@@ -13,6 +13,12 @@
+ 
+ #include "block_info.h"
+ #include "kernel_traits.h"
++#undef TG_NIT
++#undef TG_BLK
++#undef TG_MASK
++#define TG_MASK TG_MASK_B
++#define TG_NIT (params.seqlen_q / 64)
++#define TG_BLK m_block
+ #include "utils.h"
+ #include "softmax.h"
+ #include "mask.h"
+@@ -454,11 +460,14 @@
+     const float alibi_slope = !Has_alibi || params.alibi_slopes_ptr == nullptr ? 0.0f : reinterpret_cast<float *>(params.alibi_slopes_ptr)[bidb * params.alibi_slopes_batch_stride + bidh] / params.scale_softmax;
+     FLASH_NAMESPACE::Alibi<Is_causal> alibi(alibi_slope, binfo.actual_seqlen_k, binfo.actual_seqlen_q);
+ 
++    TG_INIT(blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z), params.seqlen_q / kBlockM)
+     for (; m_block >= m_block_min; --m_block) {
+         Tensor acc_s = partition_fragment_C(tiled_mma_sdp, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_N, MMA_N)
+         clear(acc_s);
++        TG_MARK(0)
+         cute::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(1)
+ 
+         Tensor dP_sum = make_fragment_like(lse);
+         #pragma unroll
+@@ -471,8 +480,10 @@
+         //     cute::copy(smem_tiled_copy_KV, tSsK(_, _, k), tSrK_copy_view(_, _, k));
+         // }
+         // if (cute::thread0()) { print(tSrK); }
++        TG_MARK(2)
+         FLASH_NAMESPACE::gemm(acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma_sdp,
+-                    smem_tiled_copy_QdO, smem_tiled_copy_KV, smem_thr_copy_QdO, smem_thr_copy_KV);
++                    smem_tiled_copy_QdO, smem_tiled_copy_KV, smem_thr_copy_QdO, smem_thr_copy_KV, TG_PTR(4));
++        TG_MARK(3)
+ 
+         if constexpr (Is_softcap) {
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+@@ -534,6 +545,7 @@
+         // if (cute::thread(32, 0)) { print(scores); }
+         // Compute the exponential value.
+         FLASH_NAMESPACE::scale_apply_exp2</*scale_max=*/false>(scores, lse, params.scale_softmax_log2);
++        TG_MARK(5)
+         if constexpr (Is_dropout) {
+             int warp_id = tidx / 32;
+             int block_row_idx = m_block * (kBlockM / 16) + warp_id % AtomLayoutMS;
+@@ -553,6 +565,7 @@
+         Tensor tPrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<Kernel_traits::TiledMmaSdP>(rP.layout()));
+         Tensor tPaP = smem_thr_copy_PdS.retile_S(tPrP);     // ((Atom,AtomNum), MMA_N, MMA_N)
+         cute::copy(smem_tiled_copy_PdS, tPaP, tPsP);
++        TG_MARK(6)
+         // if (cute::thread0()) { print(tPaP); }
+         // __syncthreads();
+         // if (cute::thread0()) { print(sP); }
+@@ -576,8 +589,9 @@
+ 
+         FLASH_NAMESPACE::gemm</*A_in_regs=*/false, /*B_in_regs=*/Kernel_traits::Is_V_in_regs>(
+             acc_dp, tdPrdO, tdPrV, tdPsdO, tdPsV, tiled_mma_sdp,
+-            smem_tiled_copy_QdO, smem_tiled_copy_KV, smem_thr_copy_QdO, smem_thr_copy_KV
++            smem_tiled_copy_QdO, smem_tiled_copy_KV, smem_thr_copy_QdO, smem_thr_copy_KV, TG_PTR(8)
+         );
++        TG_MARK(7)
+ 
+         // Reshape acc_dp from (MMA=4, MMA_N, MMA_N) to (row=(2, MMA_N), col=(2, MMA_N))
+         Tensor dS = make_tensor(acc_dp.data(), scores.layout());
+@@ -593,7 +607,7 @@
+                 dS(mi, ni) = scaled_ds;
+             }
+         }
+-        // if (cute::thread0()) { print(dS); }
++        TG_MARK(9)
+ 
+         Tensor acc_dq = partition_fragment_C(tiled_mma_dq, Shape<Int<kBlockM>, Int<kHeadDim>>{});  // MMA, MMA_N, MMA_K
+         tdQgdQaccum.data() = tdQgdQaccum.data() + (-int(kBlockM * params.h * params.d_rounded));
+@@ -617,6 +631,8 @@
+             tQgQ.data() = tQgQ.data() + (-int(kBlockM * params.q_row_stride));
+             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tQgQ, tQsQ, tQcQ, tQpQ);
+             FLASH_NAMESPACE::cp_async_fence();
++            TG_MARK(10)
++            TG_LAND(11)
+         }
+ 
+         Tensor dS_reshaped = make_tensor(dS.data(), acc_dp.layout());
+@@ -626,6 +642,7 @@
+         Tensor tdSadS = smem_thr_copy_PdS.retile_S(tdSrdS);                                          // ((Atom,AtomNum), MMA_N, MMA_N)
+         cute::copy(smem_tiled_copy_PdS, tdSadS, tdSsdS);
+         __syncthreads();
++        TG_MARK(12)
+ 
+         // Layout p_l = tPrP.layout();
+         // Tensor tdVrPt = make_tensor(tPrP.data(), make_layout(get<0>(p_l), get<2>(p_l), get<1>(p_l)));
+@@ -633,8 +650,8 @@
+         // Tensor tdKrdSt = make_tensor(tdSrdS.data(), tdVrPt.layout());
+         // FLASH_NAMESPACE::gemm_rs(acc_dk, tdKrdSt, tdKrQt, tdKsQt, tiled_mma_dkv, smem_thr_copy_QdOt);
+         FLASH_NAMESPACE::gemm(acc_dv, tdVrPt, tdVrdO, tdVsPt, tdVsdOt, tiled_mma_dkv,
+-                    smem_tiled_copy_PdSt, smem_tiled_copy_QdOt, smem_thr_copy_PdSt, smem_thr_copy_QdOt);
+-        // if (cute::thread0() && n_block == 0 && m_block == 0) { print(tdVrPt); }
++                    smem_tiled_copy_PdSt, smem_tiled_copy_QdOt, smem_thr_copy_PdSt, smem_thr_copy_QdOt, TG_PTR(14));
++        TG_MARK(13)
+         // if (cute::thread0()) { print(acc_dv); }
+ 
+         __syncthreads(); // Need syncthreads since we're writing to the same sdO location
+@@ -649,12 +666,14 @@
+             } else {
+                 FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_dO, tdOgdO, tdOsdO, tQcQ, tQpQ);
+                 FLASH_NAMESPACE::cp_async_fence();
++                TG_MARK(15)
++                TG_LAND(16)
+             }
+         }
+ 
+         FLASH_NAMESPACE::gemm(acc_dq, tdQrdS, tdQrKt, tdQsdS, tdQsKt, tiled_mma_dq,
+-                    smem_tiled_copy_dS, smem_tiled_copy_Kt, smem_thr_copy_dS, smem_thr_copy_Kt);
+-        // if (cute::thread0()) { print(acc_dq); }
++                    smem_tiled_copy_dS, smem_tiled_copy_Kt, smem_thr_copy_dS, smem_thr_copy_Kt, TG_PTR(18));
++        TG_MARK(17)
+ 
+         if (m_block > m_block_min) {
+             gLSE.data() = gLSE.data() + (-int(kBlockM));
+@@ -662,6 +681,7 @@
+             for (int mi = 0; mi < size(lse); ++mi) { lse(mi) = gLSE(get<0>(taccScS_row(mi))); }
+             gdPsum.data() = gdPsum.data() + (-int(kBlockM));
+         }
++        TG_MARK(19)
+ 
+         if (!Is_last) {
+             // Reshape acc_dq from (4, 1, 2) to (4, 2, 1) to write to gdQaccum
+@@ -686,9 +706,11 @@
+             cute::copy(smem_tiled_copy_dQ, taccdQrdQ, taccdQsdQ);
+         }
+ 
++        TG_MARK(20)
+         FLASH_NAMESPACE::gemm(acc_dk, tdKrdSt, tdKrQt, tdKsdSt, tdKsQt, tiled_mma_dkv,
+-                    smem_tiled_copy_PdSt, smem_tiled_copy_QdOt, smem_thr_copy_PdSt, smem_thr_copy_QdOt);
+-        // if (cute::thread0()) { print(acc_dk); }
++                    smem_tiled_copy_PdSt, smem_tiled_copy_QdOt, smem_thr_copy_PdSt, smem_thr_copy_QdOt, TG_PTR(22));
++        TG_MARK(21)
++        TG_NEXT
+         if (Double_buffer) {  // Double buffer for sQ
+             tdKsQt.data() = tdKsQt.data() + (m_block % 2 == 0 ? size(sQ) : -size(sQ));
+         }
+diff flash_fwd_kernel.h
+--- flash_fwd_kernel.h	2026-04-13 23:43:53.000000000 +0000
++++ flash_fwd_kernel.h	2026-12-10 09:00:25.686913912 +0000
+@@ -15,6 +15,12 @@
+ 
+ #include "block_info.h"
+ #include "kernel_traits.h"
++#undef TG_NIT
++#undef TG_BLK
++#undef TG_MASK
++#define TG_MASK TG_MASK_F
++#define TG_NIT (params.seqlen_k / 64)
++#define TG_BLK n_block
+ #include "utils.h"
+ #include "softmax.h"
+ #include "mask.h"
+@@ -264,6 +270,7 @@
+         __syncthreads();
+     }
+ 
++    TG_INIT(blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z), params.seqlen_k / kBlockN)
+     int n_block = n_block_max - 1;
+     // We don't need to clear the sK smem tiles since we'll mask out the scores anyway.
+     FLASH_NAMESPACE::copy<Is_even_MN, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block), tKsK, tKVcKV, tKVpKV,
+@@ -302,8 +309,10 @@
+     for (int masking_step = 0; masking_step < n_masking_steps; ++masking_step, --n_block) {
+         Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
+         clear(acc_s);
++        TG_MARK(0)
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(1)
+ 
+         // Advance gV
+         if (masking_step > 0) {
+@@ -315,11 +324,14 @@
+             );
+         }
+         cute::cp_async_fence();
++        TG_MARK(2)
++        TG_LAND(3)
+ 
+         FLASH_NAMESPACE::gemm</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+-            smem_thr_copy_Q, smem_thr_copy_K
++            smem_thr_copy_Q, smem_thr_copy_K, TG_PTR(5)
+         );
++        TG_MARK(4)
+         // if (cute::thread0()) { print(acc_s); }
+         if constexpr (Is_softcap){
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+@@ -331,17 +343,20 @@
+ 
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(6)
+         if (n_block > n_block_min) {
+             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
++            TG_MARK(7)
++            TG_LAND(8)
+         }
+ 
+         // TODO: when we have key_padding_mask we'll need to Check_inf
+         masking_step == 0
+             ? softmax.template softmax_rescale_o</*Is_first=*/true,  /*Check_inf=*/Is_causal || Is_local>(acc_s, acc_o, params.scale_softmax_log2)
+-            : softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_causal || Is_local>(acc_s, acc_o, params.scale_softmax_log2);
++            : softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_causal || Is_local>(acc_s, acc_o, params.scale_softmax_log2, (((unsigned long long)(TG_MASK_F) >> 9) & 7ull) ? TG_PTR(0) : nullptr);
+ 
+         // Convert acc_s from fp32 to fp16/bf16
+         Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
+@@ -364,8 +379,10 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+         // if (cute::thread0()) { print(tOrP); }
+-        FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
+-        // if (cute::thread0()) { print(scores); }
++        TG_MARK(13)
++        FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V, TG_PTR(15));
++        TG_MARK(14)
++        TG_NEXT
+ 
+         // This check is at the end of the loop since we always have at least 1 iteration
+         if (n_masking_steps > 1 && n_block <= n_block_min) {
+@@ -378,33 +395,42 @@
+     for (; n_block >= n_block_min; --n_block) {
+         Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
+         clear(acc_s);
++        TG_MARK(0)
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(1)
+         FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tVgV(_, _, _, n_block), tVsV, tKVcKV, tKVpKV);
+         cute::cp_async_fence();
++        TG_MARK(2)
++        TG_LAND(3)
+ 
+         FLASH_NAMESPACE::gemm</*A_in_regs=*/Kernel_traits::Is_Q_in_regs>(
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+-            smem_thr_copy_Q, smem_thr_copy_K
++            smem_thr_copy_Q, smem_thr_copy_K, TG_PTR(5)
+         );
++        TG_MARK(4)
+         if constexpr (Is_softcap){
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(6)
+         if (n_block > n_block_min) {
+             FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tKgK(_, _, _, n_block - 1), tKsK, tKVcKV, tKVpKV);
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
++            TG_MARK(7)
++            TG_LAND(8)
+         }
+ 
+         mask.template apply_mask</*Causal_mask=*/false>(
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+ 
+-        softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2);
++        softmax.template softmax_rescale_o</*Is_first=*/false, /*Check_inf=*/Is_local>(acc_s, acc_o, params.scale_softmax_log2, (((unsigned long long)(TG_MASK_F) >> 9) & 7ull) ? TG_PTR(0) : nullptr);
++        TG_MARK(12)
+ 
+         Tensor rP = FLASH_NAMESPACE::convert_type<Element>(acc_s);
+         int block_row_idx = m_block * (kBlockM / 16) + tidx / 32;
+@@ -425,7 +451,10 @@
+         // Reshape rP from (MMA=4, MMA_M, MMA_N) to ((4, 2), MMA_M, MMA_N / 2)
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+-        FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
++        TG_MARK(13)
++        FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V, TG_PTR(15));
++        TG_MARK(14)
++        TG_NEXT
+     }
+ 
+     // Epilogue
+@@ -853,8 +882,10 @@
+     for (int masking_step = 0; masking_step < n_masking_steps; ++masking_step, --n_block) {
+         Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
+         clear(acc_s);
++        TG_MARK(0)
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(1)
+ 
+         // Advance gV
+         if (masking_step > 0) {
+@@ -875,6 +906,8 @@
+             );
+         }
+         cute::cp_async_fence();
++        TG_MARK(2)
++        TG_LAND(3)
+ 
+         FLASH_NAMESPACE::gemm(
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+@@ -886,6 +919,7 @@
+         }
+ 
+ 
++        TG_MARK(4)
+         mask.template apply_mask<Is_causal, Is_even_MN>(
+             acc_s, n_block * kBlockN, m_block * kBlockM + (tidx / 32) * 16 + (tidx % 32) / 4, kNWarps * 16
+         );
+@@ -893,6 +927,7 @@
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
+         // if (tidx == 0 && blockIdx.y == 0 && blockIdx.z == 0) { print(tVsV); }
++        TG_MARK(6)
+         // __syncthreads();
+ 
+         if (n_block > n_block_min) {
+@@ -910,6 +945,8 @@
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
++            TG_MARK(7)
++            TG_LAND(8)
+         }
+ 
+         // We have key_padding_mask so we'll need to Check_inf
+@@ -924,7 +961,9 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+ 
++        TG_MARK(13)
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
++        TG_MARK(14)
+ 
+         // This check is at the end of the loop since we always have at least 1 iteration
+         if (n_masking_steps > 1 && n_block <= n_block_min) {
+@@ -937,8 +976,10 @@
+     for (; n_block >= n_block_min; --n_block) {
+         Tensor acc_s = partition_fragment_C(tiled_mma, Shape<Int<kBlockM>, Int<kBlockN>>{});  // (MMA=4, MMA_M, MMA_N)
+         clear(acc_s);
++        TG_MARK(0)
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(1)
+         // Advance gV
+         if (block_table == nullptr) {
+             tVgV.data() = tVgV.data() + (-int(kBlockN * params.v_row_stride));
+@@ -951,17 +992,21 @@
+         }
+         FLASH_NAMESPACE::copy</*Is_even_MN=*/true, Is_even_K>(gmem_tiled_copy_QKV, tVgV, tVsV, tKVcKV, tKVpKV);
+         cute::cp_async_fence();
++        TG_MARK(2)
++        TG_LAND(3)
+ 
+         FLASH_NAMESPACE::gemm(
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+             smem_thr_copy_Q, smem_thr_copy_K
+         );
++        TG_MARK(4)
+         if constexpr (Is_softcap){
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+ 
+         FLASH_NAMESPACE::cp_async_wait<0>();
+         __syncthreads();
++        TG_MARK(6)
+         if (n_block > n_block_min) {
+             // Advance gK
+             if (block_table == nullptr) {
+@@ -977,6 +1022,8 @@
+             // This cp_async_fence needs to be in the if block, otherwise the synchronization
+             // isn't right and we get race conditions.
+             cute::cp_async_fence();
++            TG_MARK(7)
++            TG_LAND(8)
+         }
+ 
+         mask.template apply_mask</*Causal_mask=*/false>(
+@@ -989,7 +1036,9 @@
+         // if using m16n8k16 or (4, MMA_M, MMA_N) if using m16n8k8.
+         Tensor tOrP = make_tensor(rP.data(), FLASH_NAMESPACE::convert_layout_acc_Aregs<typename Kernel_traits::TiledMma>(rP.layout()));
+ 
++        TG_MARK(13)
+         FLASH_NAMESPACE::gemm_rs(acc_o, tOrP, tOrVt, tOsVt, tiled_mma, smem_tiled_copy_V, smem_thr_copy_V);
++        TG_MARK(14)
+     }
+ 
+     // Epilogue
+diff softmax.h
+--- softmax.h	2026-04-13 23:43:53.000000000 +0000
++++ softmax.h	2026-12-10 08:37:53.810197377 +0000
+@@ -7,6 +7,7 @@
+ #include <cmath>
+ 
+ #include <cute/tensor.hpp>
++#include "tg.h"
+ 
+ #include <cutlass/numeric_types.h>
+ 
+@@ -134,7 +135,7 @@
+     __forceinline__ __device__ Softmax() {};
+ 
+     template<bool Is_first, bool Check_inf=false, typename Tensor0, typename Tensor1>
+-    __forceinline__ __device__ void softmax_rescale_o(Tensor0 &acc_s, Tensor1 &acc_o, float softmax_scale_log2) {
++    __forceinline__ __device__ void softmax_rescale_o(Tensor0 &acc_s, Tensor1 &acc_o, float softmax_scale_log2, unsigned long long* tgp = nullptr) {
+         // Reshape acc_s from (MMA=4, MMA_M, MMA_N) to (nrow=(2, MMA_M), ncol=(2, MMA_N))
+         Tensor scores = make_tensor(acc_s.data(), FLASH_NAMESPACE::convert_layout_acc_rowcol(acc_s.layout()));
+         static_assert(decltype(size<0>(scores))::value == kNRows);
+@@ -146,6 +147,7 @@
+             Tensor scores_max_prev = make_fragment_like(row_max);
+             cute::copy(row_max, scores_max_prev);
+             FLASH_NAMESPACE::template reduce_max</*zero_init=*/false>(scores, row_max);
++            if (((unsigned long long)(TG_MASK_F) >> 9) & 1ull) { if (tgp) { tgp[9] = clock64(); } }
+             // Reshape acc_o from (MMA=4, MMA_M, MMA_K) to (nrow=(2, MMA_M), ncol=(2, MMA_K))
+             Tensor acc_o_rowcol = make_tensor(acc_o.data(), FLASH_NAMESPACE::convert_layout_acc_rowcol(acc_o.layout()));
+             static_assert(decltype(size<0>(acc_o_rowcol))::value == kNRows);
+@@ -159,7 +161,9 @@
+                 #pragma unroll
+                 for (int ni = 0; ni < size<1>(acc_o_rowcol); ++ni) { acc_o_rowcol(mi, ni) *= scores_scale; }
+             }
++            if (((unsigned long long)(TG_MASK_F) >> 10) & 1ull) { if (tgp) { tgp[10] = clock64(); } }
+             FLASH_NAMESPACE::scale_apply_exp2(scores, row_max, softmax_scale_log2);
++            if (((unsigned long long)(TG_MASK_F) >> 11) & 1ull) { if (tgp) { tgp[11] = clock64(); } }
+             // We don't do the reduce across threads here since we don't need to use the row_sum.
+             // We do that reduce at the end when we need to normalize the softmax.
+             FLASH_NAMESPACE::reduce_sum</*zero_init=*/false>(scores, row_sum);
+diff tg.h
+--- tg.h	1970-01-01 00:00:00.000000000 +0000
++++ tg.h	2026-12-10 08:59:17.483443645 +0000
+@@ -0,0 +1,32 @@
++// Trace fork: per-step clock64 timestamps written by thread 0 of every CTA (store only, no read-modify-write).
++// -DTGTRACE      : timestamps at the step boundaries
++// -DTG_SPLIT  : every GEMM first reads all its ldmatrix operands, then runs all mma.sync (exposes S2R and TC separately)
++// -DTG_EAGER  : cp_async_wait<0> directly after every cp.async issue (exposes the landing time of each load)
++#pragma once
++#define TG_NPH 24
++#ifndef TG_MASK_F
++#define TG_MASK_F 0
++#endif
++#ifndef TG_MASK_B
++#define TG_MASK_B 0
++#endif
++#ifdef TGTRACE
++// no extra live registers: the slot is recomputed from blockIdx and the loop variable (tg_blk) at every mark
++#define TG_INIT(cta, nit)
++#define TG_SLOT(ph) (params.tg + ((size_t)(blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z)) * (size_t)TG_NIT + (size_t)(TG_BLK)) * TG_NPH + (ph))
++// TG_MASK (per kernel: TG_MASK_F / TG_MASK_B) selects which marks exist in this build; a build with few marks stays close to the uninstrumented speed
++#define TG_HAS(ph) (((unsigned long long)(TG_MASK) >> (ph)) & 1ull)
++#define TG_MARK(ph) { if (TG_HAS(ph) && threadIdx.x == 0 && params.tg != nullptr) *TG_SLOT(ph) = clock64(); }
++#define TG_PTR(ph) ((threadIdx.x == 0 && params.tg != nullptr) ? TG_SLOT(ph) : nullptr)
++#define TG_NEXT
++#else
++#define TG_INIT(cta, nit)
++#define TG_MARK(ph)
++#define TG_PTR(ph) nullptr
++#define TG_NEXT
++#endif
++#ifdef TG_EAGER
++#define TG_LAND(ph) { cute::cp_async_wait<0>(); TG_MARK(ph) }
++#else
++#define TG_LAND(ph)
++#endif
+diff utils.h
+--- utils.h	2026-04-13 23:43:53.000000000 +0000
++++ utils.h	2026-12-10 08:34:07.948205213 +0000
+@@ -15,6 +15,7 @@
+ #endif
+ 
+ #include <cute/tensor.hpp>
++#include "tg.h"
+ 
+ #include <cutlass/array.h>
+ #include <cutlass/cutlass.h>
+@@ -139,7 +140,7 @@
+ __forceinline__ __device__ void gemm(Tensor0 &acc, Tensor1 &tCrA, Tensor2 &tCrB, Tensor3 const& tCsA,
+                             Tensor4 const& tCsB, TiledMma tiled_mma,
+                             TiledCopyA smem_tiled_copy_A, TiledCopyB smem_tiled_copy_B,
+-                            ThrCopyA smem_thr_copy_A, ThrCopyB smem_thr_copy_B) {
++                            ThrCopyA smem_thr_copy_A, ThrCopyB smem_thr_copy_B, unsigned long long* tgp = nullptr) {
+     CUTE_STATIC_ASSERT_V(size<1>(tCrA) == size<1>(acc));                     // MMA_M
+     CUTE_STATIC_ASSERT_V(size<1>(tCrB) == size<2>(acc));                     // MMA_N
+     CUTE_STATIC_ASSERT_V(size<2>(tCrA) == size<2>(tCrB));                     // MMA_K
+@@ -147,6 +148,17 @@
+     CUTE_STATIC_ASSERT_V(size<1>(tCsA) == size<1>(tCrA_copy_view));            // M
+     Tensor tCrB_copy_view = smem_thr_copy_B.retile_D(tCrB);
+     CUTE_STATIC_ASSERT_V(size<1>(tCsB) == size<1>(tCrB_copy_view));            // N
++#ifdef TG_SPLIT
++    #pragma unroll
++    for (int i = 0; i < size<2>(tCrA); ++i) {
++        if (!A_in_regs) { cute::copy(smem_tiled_copy_A, tCsA(_, _, i), tCrA_copy_view(_, _, i)); }
++        if (!B_in_regs) { cute::copy(smem_tiled_copy_B, tCsB(_, _, i), tCrB_copy_view(_, _, i)); }
++    }
++    if (tgp) { *tgp = clock64(); }
++    #pragma unroll
++    for (int i = 0; i < size<2>(tCrA); ++i) { cute::gemm(tiled_mma, tCrA(_, _, i), tCrB(_, _, i), acc); }
++    return;
++#endif
+     if (!A_in_regs) { cute::copy(smem_tiled_copy_A, tCsA(_, _, _0{}), tCrA_copy_view(_, _, _0{})); }
+     if (!B_in_regs) { cute::copy(smem_tiled_copy_B, tCsB(_, _, _0{}), tCrB_copy_view(_, _, _0{})); }
+     #pragma unroll
+@@ -165,12 +177,20 @@
+          typename TiledMma, typename TiledCopy, typename ThrCopy>
+ __forceinline__ __device__ void gemm_rs(Tensor0 &acc, Tensor1 &tCrA, Tensor2 &tCrB, Tensor3 const& tCsB,
+                                TiledMma tiled_mma, TiledCopy smem_tiled_copy_B,
+-                               ThrCopy smem_thr_copy_B) {
++                               ThrCopy smem_thr_copy_B, unsigned long long* tgp = nullptr) {
+     CUTE_STATIC_ASSERT_V(size<1>(tCrA) == size<1>(acc));                     // MMA_M
+     CUTE_STATIC_ASSERT_V(size<1>(tCrB) == size<2>(acc));                     // MMA_N
+     CUTE_STATIC_ASSERT_V(size<2>(tCrA) == size<2>(tCrB));                     // MMA_K
+     Tensor tCrB_copy_view = smem_thr_copy_B.retile_D(tCrB);
+     CUTE_STATIC_ASSERT_V(size<1>(tCsB) == size<1>(tCrB_copy_view));            // N
++#ifdef TG_SPLIT
++    #pragma unroll
++    for (int i = 0; i < size<2>(tCrA); ++i) { cute::copy(smem_tiled_copy_B, tCsB(_, _, i), tCrB_copy_view(_, _, i)); }
++    if (tgp) { *tgp = clock64(); }
++    #pragma unroll
++    for (int i = 0; i < size<2>(tCrA); ++i) { cute::gemm(tiled_mma, tCrA(_, _, i), tCrB(_, _, i), acc); }
++    return;
++#endif
+     cute::copy(smem_tiled_copy_B, tCsB(_, _, _0{}), tCrB_copy_view(_, _, _0{}));
+     #pragma unroll
+     for (int i = 0; i < size<2>(tCrA); ++i) {

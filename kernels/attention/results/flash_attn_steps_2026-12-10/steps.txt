@@ -1,0 +1,49 @@
+flash_attn 2.7.4 kernels, per-step cycles (2026-12-10)
+GPU 0 locked at 1,850 MHz (reads 1,845), B=4, S=8192, 16 heads, head dim 128, BF16, causal.
+Standalone build of the package sources (fa_trace/, nvcc -O3 --use_fast_math, sm_120): fwd 4,243 us, bwd 9,970 us
+(pip package: 4,242 / 9,989 us). Timestamps: clock64 by thread 0 of warp 0 of every CTA, steady iterations only
+(first/last 4 iterations of a CTA and short CTAs excluded).
+
+Method limits
+- Both kernels use 255 registers per thread. Every timestamp changes code generation: builds with 2 marks run 0-11 %
+  slower than the uninstrumented build, depending on where the marks are. Intervals are therefore taken from the
+  builds with the smallest slowdown and normalised so that they add up to the uninstrumented iteration period.
+  Per-step values are good to roughly +-5 % of the step (softmax and its parts: +-10 %).
+- Tensor-core time: mma.sync micro-benchmark, 16.1 cyc per mma per warp at 1/2/4 warps per SM, 31.9 at 8, 64.0 at 16
+  -> the SM executes one mma per 4.0 cycles when saturated.
+- Landing time of a load: separate build with cp_async_wait<0> directly after the issue (nothing else runs meanwhile).
+
+FORWARD  flash_fwd_kernel<128 rows x 64 keys, 4 warps>, 1 CTA per SM, steady iteration = 5,090 cycles
+ step                       cycles   kind
+ wait for K (loop top)          24   wait
+ issue V[n]   16,384 B         130   G2S issue      landing 710 (p10 672, p90 747, p99 936)
+ Q.K^T                        2,135   TC 2,061 (512 mma) + S2R about 75 (Q and K, 8 k-steps)
+ wait for V                     15   wait
+ issue K[n-1] 16,384 B         173   G2S issue      landing 680 (p10 511, p90 741, p99 979)
+ softmax                       470   CUDA core: row max + rescale O about 170, exp2 + row sum about 260, fp32->bf16 about 40
+ P.V                          2,100   TC 2,061 (512 mma) + S2R about 40 (V, 4 k-steps)
+ loop tail                      57   CUDA core (clear S)
+ TC busy 4,122 = 81 %, CUDA core 527 = 10 %, G2S issue 303 = 6 %, S2R about 115 = 2 %, waits 39 = 1 %.
+
+BACKWARD  flash_bwd_dq_dk_dv_loop_seqk_parallel_kernel<64 keys x 64 rows, 8 warps>, 1 CTA per SM, steady iteration = 6,385 cycles
+ (time warp 0 spends in each step; with 8 warps the warps drift apart between barriers, so a GEMM takes 540-1,850 cycles)
+ step                       cycles   kind
+ wait + read D (256 B)         161   wait 38 + gmem load 123
+ S = Q.K^T                    1,054   TC + S2R (Q, K)
+ P = exp2(S - LSE)             206   CUDA core
+ P -> smem (8 KB)               68   CUDA core (bf16) + R2S
+ dP = dO.V^T                   759   TC + S2R (dO; V in registers)
+ dS = P o (dP - D)              54   CUDA core
+ issue Q[m-1] 16,384 B         100   G2S issue      landing 489 (p90 813, p99 1,208)
+ dS -> smem (8 KB) + barrier    89   CUDA core + R2S
+ dV += P^T.dO                 1,074   TC + S2R (P^T, dO^T)
+ barrier + issue dO[m-1]       367   G2S issue      landing 645 (p90 990, p99 1,267)
+ dQ = dS.K                     924   TC + S2R (dS, K^T)
+ read LSE[m-1] (256 B)          83   gmem load
+ atomicAdd dQ 32,768 B         575   gmem read + write
+ dK += dS^T.Q                  794   TC + S2R (dS^T, Q^T)
+ loop tail                      78
+ TC busy = 1,280 mma x 4.0 = 5,104 = 80 % of the SM's time (warp 0 is inside GEMM code for 4,605 cycles).
+ S2R cannot be separated in this kernel: with 8 warps an ldmatrix is hidden behind another warp's mma.
+
+Raw interval tables: fa_trace/an.py, an2.py, an3.py on fa_trace/tr/*.bin.
