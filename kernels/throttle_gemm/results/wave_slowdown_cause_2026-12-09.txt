@@ -1,0 +1,38 @@
+Why the first k-blocks of a CTA are slow in the early waves (up+gate 8192,16384,2048; GPU 0 locked at 2000 MHz), 2026-12-09
+build_n0/n0_bench. Two interventions:
+  --pre N        read kernels before every launch (bit field): 1 = read a 1 GiB scratch buffer (L2 then holds clean
+                 scratch data instead of what the previous launch left), 4 = read B, 2 = read A (after the flush).
+                 The event timer includes these kernels, so TFLOPS of --pre runs is not valid; CTA ticks are used.
+  phase code 5   (stagger digit 1000000 = 5) CTAs of wave 0 start after a pseudo-random delay of 0..65535 ticks
+                 (about 0..33 us); later waves inherit the scatter. Start time is taken after the delay.
+Start scatter of wave 0 (p5-p95, globaltimer): 0.1 us with --pre 0, 1 and 7, so --pre does not scatter the starts.
+
+start .. k-block 16, mean clock64 ticks per CTA (3 traces) | k-block 16..48 per k-block | k-block 48..end | whole CTA
+setting                     w0      w1      w2    w3-4    w5-9  w10-14  w15-21   mid/kb     end    total
+baseline 1000000 pre 0     39163   41653   41356   40126   38708   38231   38063   2064.6   30845   135718
+baseline         pre 1     39496   38729   38653   38514   38629   38316   38167   2064.5   30822   135336
+baseline         pre 7     38224   38749   38672   38616   39077   38298   38121   2064.6   30830   135381
+baseline         pre 5     38435   38711   38606   38486   38539   38257   38052   2064.6   30821   135211
+baseline         pre 3     38387   38765   38658   38514   38700   38241   38077   2064.6   30828   135264
+baseline         pre 6     38348   39982   38822   38386   38537   38332   38136   2064.6   30828   135316
+C0 1082003       pre 0     40221   41894   42228   40877   39982   38978   38497   2072.4   31270   137159
+C0               pre 1     40551   38915   38269   38102   38615   38607   38252   2072.2   31266   136117
+C0               pre 7     38860   38855   38093   38028   38114   38023   37857   2072.1   31257   135636
+C0               pre 5     39451   38771   38360   38082   38473   38394   37936   2072.1   31255   135866
+C0               pre 3     39126   38791   38362   38094   39292   38592   37937   2071.9   31271   136099
+C0               pre 6     39138   39922   38717   38105   38908   38434   38039   2072.0   31261   136069
+B first + commit 51082003 pre 0  39885 42100 42246 40552   39516   38547   38327   2071.8   31256   136832
+B first + commit pre 1     40158   39028   38582   38409   39134   38789   38471   2071.7   31258   136351
+B first + commit pre 7     38828   39101   38389   38338   38427   38369   38271   2071.7   31248   135946
+baseline 5000000 pre 0     38088   37950   37972   37975   37974   37972   37950   2064.5   30872   134907
+baseline 5000000 pre 7     38061   37926   37912   37942   37955   37949   37958   2064.5   30876   134895
+C0 5082003       pre 0     37334   37579   37615   37617   37622   37596   37609   2071.5   31276   135159
+C0 5082003       pre 7     37310   37579   37570   37577   37601   37594   37605   2071.4   31281   135148
+B first + commit 55082003 pre 0  37359 37705 37717 37715   37730   37723   37720   2069.9   31322   135264
+B first + commit 55082003 pre 7  37381 37687 37683 37705   37717   37721   37723   2070.0   31319   135258
+
+CTA total vs baseline of the same condition: C0 +1.06 % (pre 0), +0.19 % (pre 7), +0.19 % (phase code 5);
+B first + commit +0.82 %, +0.42 %, +0.26 %.
+
+TFLOPS without --pre, 5 runs (median): synchronous start 1000000 349.6, 1082003 344.6, 51082003 345.6;
+scattered start 5000000 347.8, 5082003 347.3, 55082003 346.9 (the delay of wave 0 is inside the timed interval).

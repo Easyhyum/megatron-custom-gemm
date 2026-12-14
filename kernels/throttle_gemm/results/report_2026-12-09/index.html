@@ -1,0 +1,51 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>개요와 결론 · throttle_gemm 실험 보고서</title><style>
+:root{--bg:#fbfbfa;--fg:#1c1c1c;--mut:#666;--line:#d9d9d6;--head:#efefec;--acc:#1f5fbf;--navbg:#f3f3f0;--warn:#fff6dc;--code:#f0f0ed}
+@media (prefers-color-scheme:dark){:root{--bg:#17181a;--fg:#e6e6e3;--mut:#9a9a96;--line:#3a3b3e;--head:#24262a;--acc:#7fb0ff;--navbg:#1e2023;--warn:#3a3214;--code:#24262a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,"Segoe UI","Noto Sans KR","Malgun Gothic",sans-serif}
+.wrap{display:flex;min-height:100vh}nav{width:250px;flex:none;background:var(--navbg);border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:15px;margin:0 0 4px}nav p{font-size:12px;color:var(--mut);margin:0 0 14px}
+nav a{display:block;padding:6px 10px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px}nav a:hover{background:var(--head)}nav a.cur{background:var(--acc);color:#fff}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1.t{font-size:24px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:5px;border-bottom:1px solid var(--line)}h3{font-size:16px;margin:24px 0 8px}
+p.lead{font-size:16px;margin:8px 0 18px}.mut{color:var(--mut);font-size:13px}
+.tw{overflow-x:auto;margin:10px 0 16px}table{border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;white-space:nowrap}th{background:var(--head);font-weight:600;text-align:center}
+td:first-child,th:first-child{text-align:left}td.l{text-align:left;white-space:normal}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px}pre{background:var(--code);padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.45}
+.note{background:var(--warn);border-left:4px solid #d9a400;padding:10px 14px;margin:14px 0;border-radius:4px}
+.box{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:14px 0}
+details{border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:6px 12px}summary{cursor:pointer;font-weight:600}
+.pn{display:flex;justify-content:space-between;margin-top:40px;border-top:1px solid var(--line);padding-top:14px}.pn a{color:var(--acc);text-decoration:none}
+ul{padding-left:22px}li{margin:3px 0}
+@media (max-width:820px){.wrap{display:block}nav{width:auto;height:auto;position:static}main{padding:18px}}
+</style></head><body><div class="wrap"><nav><h1>throttle_gemm 실험 보고서</h1>
+<p>2026-12-09 · RTX PRO 6000 Blackwell Server Edition, GPU 0</p><a href="index.html" class=cur>개요와 결론</a><a href="setup.html">1. 커널과 실험 도구</a><a href="cycles.html">2. cycle 수와 시간 축</a><a href="landing.html">2-1. 설정별 load 도착 분포</a><a href="reuse_evict.html">3. 재사용 횟수와 L2 우선순위</a><a href="order_commit.html">4. load 순서와 stage commit</a><a href="clock_lock.html">5. 클럭 고정 실험</a><a href="upgate_loss.html">6. up+gate 손실 분석</a><a href="wave_cause.html">7. 초반 wave 지연의 원인</a><a href="power.html">8. 전력 spike 관점</a><a href="scope_plan.html">9. 오실로스코프 실험 계획</a><a href="raw.html">10. 원자료</a></nav><main><h1 class="t">개요와 결론</h1>
+<p class="lead">BF16 GEMM 커널(CUTLASS multistage 기반, tile 128x256x32, 4 stage)에서 global→shared load(G2S)를 나눠 발행하는 설정들을 비교하고, 손실의 출처와 전력 spike 관점의 한계를 정리한 보고서입니다. 범위는 2026-12-09 하루 동안의 실험이며, 그 이전 날짜의 결과 폴더는 다루지 않습니다.</p>
+<h2>핵심 결론</h2>
+<ul>
+<li><b>load 분할(C0)은 load의 순간 봉우리를 평균의 약 4.2배에서 1.24배로 낮춥니다.</b> 이론적 한계는 1.0이라 load 쪽 평탄화는 거의 끝난 상태입니다.</li>
+<li><b>성능 비용은 up+gate에서만 뚜렷합니다.</b> default 클럭에서 −1.65%, 2000 MHz 고정에서 −1.09%, 1850 MHz 고정에서 −0.40%이고, 나머지 shape은 ±0.3% 안입니다.</li>
+<li><b>L2 우선순위 hint는 한 번도 이득이 없었습니다.</b> C evict_first는 영향이 없고, A prefetch evict_last는 −1.2 ~ −2.6%, A evict_first는 LM head에서 최대 −7.6%입니다.</li>
+<li><b>BBBBAA 순서와 stage commit은 비용 없이 늦은 꼬리를 줄입니다.</b> 2000 MHz 고정 up+gate에서 C0보다 0.26%p 좋습니다.</li>
+<li><b>클럭을 낮추면 DRAM load만 여유가 생깁니다.</b> 연산, S2R, L2 load는 cycle 수가 같고(클럭에 비례), DRAM load만 시간이 고정(stage당 약 3.0 µs)입니다.</li>
+<li><b>up+gate 손실 1% 중 약 0.85%p는 초반 wave 현상과의 상호작용입니다.</b> 직전 실행이 L2에 남긴 내용과 188개 CTA의 동시 시작이 겹칠 때만 생기고, 둘 중 하나를 없애면 사라집니다.</li>
+<li><b>클럭 고정은 정상 구간에서만 유지됩니다.</b> 커널 시작 후 약 160 µs 동안은 고정값보다 최대 9% 낮습니다. di/dt에 의한 것으로 보고 제거 대상에서 제외했습니다(측정에서는 빼지 않습니다).</li>
+<li><b>SM 사이의 k-block 위상은 wave 0에서만 정렬됩니다.</b> 이후에는 저절로 흩어지므로, "모든 SM이 동시에 load하는 주기적 spike"는 첫 약 73 µs에만 해당합니다.</li>
+<li><b>SM당 필요한 load 속도는 문제 크기와 무관하게 고정입니다</b>(default에서 27 GB/s). load를 느리게 할 수 있는 여유는 최대 약 1.46배입니다.</li>
+</ul>
+<h2>보고서 구성</h2>
+<div class="tw"><table><thead><tr><th>장</th><th>내용</th></tr></thead><tbody><tr><td><a href="setup.html">1. 커널과 실험 도구</a></td><td class="l">커널 구성, shape, stagger 스위치, 추가한 측정 도구, 주의할 점</td></tr><tr><td><a href="cycles.html">2. cycle 수와 시간 축</a></td><td class="l">mma, S2R, G2S의 cycle 수와 클럭별 변화, k-block window</td></tr><tr><td><a href="landing.html">2-1. 설정별 load 도착 분포</a></td><td class="l">설정 17개 × 클럭 3개 × shape 4개의 도착 비율 곡선과 도착량 막대 (2026-12-10 재측정)</td></tr><tr><td><a href="reuse_evict.html">3. 재사용 횟수와 L2 우선순위</a></td><td class="l">A, B, C의 재사용 횟수와 간격, eviction hint 실험 4종</td></tr><tr><td><a href="order_commit.html">4. load 순서와 stage commit</a></td><td class="l">BBBBAA 순서, stage commit의 동작과 결과</td></tr><tr><td><a href="clock_lock.html">5. 클럭 고정 실험</a></td><td class="l">base clock 스펙, 고정 유지 여부, default / 2000 / 1850의 TFLOPS와 착지</td></tr><tr><td><a href="upgate_loss.html">6. up+gate 손실 분석</a></td><td class="l">load 유무 분리, CTA 구간별 분해, wave별 분해</td></tr><tr><td><a href="wave_cause.html">7. 초반 wave 지연의 원인</a></td><td class="l">L2 상태 조작과 시작 흩뜨림으로 원인 분리</td></tr><tr><td><a href="power.html">8. 전력 spike 관점</a></td><td class="l">SM 위상 정렬, 시작 직후 클럭 하락, arithmetic intensity와 평탄화 한계</td></tr><tr><td><a href="scope_plan.html">9. 오실로스코프 실험 계획</a></td><td class="l">커널 실행 시간, 관측 가능한 대역, 실험 목록</td></tr><tr><td><a href="raw.html">10. 원자료</a></td><td class="l">결과 텍스트 파일 전문</td></tr></tbody></table></div>
+<h2>확인하지 못한 것</h2>
+<ul>
+<li>k-block 주기(약 1 MHz)의 전력 변동은 직접 재지 못했습니다. 정상 구간이 평탄하다는 것은 착지 분포와 SM 위상에서 나온 추론입니다.</li>
+<li>초반 wave 지연에서 "밀려나는 C가 DRAM에 다시 쓰이며 load와 경합한다"는 기전은 추정입니다.</li>
+<li>CTA 끝에서 드는 고정 약 300 cycle의 출처(어느 명령인지)는 찾지 못했습니다.</li>
+<li>load를 끈 상태에서 C evict_first가 1.05% 빠른 이유는 분석하지 않았습니다.</li>
+<li>hint를 붙인 <code>cp.async</code> 형식 자체의 비용을 hint 효과와 분리하는 대조 실험(evict_normal)은 하지 않았습니다.</li>
+<li>"A evict_last + B evict_first + C evict_first" 조합은 빌드와 측정을 하지 않았습니다.</li>
+<li>wave별 분석과 원인 분리 실험은 2000 MHz 고정에서만 했습니다. 1590 MHz는 클럭 유지 여부만 쟀습니다.</li>
+<li>NVML 전력은 100 ms마다 갱신되고 약 25 ms 평균이라 spike 근거로 쓸 수 없습니다. 이 보고서에서는 참고 수치로만 적었습니다.</li>
+</ul>
+<div class="note">현재 GPU 0은 1850 MHz로 고정되어 있습니다. 해제는 <code>nvidia-smi -i 0 -rgc</code>입니다.</div>
+<div class="pn"><span></span><a href="setup.html">1. 커널과 실험 도구 →</a></div></main></div></body></html>

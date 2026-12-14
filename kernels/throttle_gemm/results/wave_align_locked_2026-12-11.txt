@@ -1,0 +1,91 @@
+# test/scope_wave_align with the GPU clock locked, up+gate 8192x16384x2048, GPU 0, build_n1/n1_bench
+
+# ===== nvidia-smi -i 0 -lgc 1850,1850 (1845 MHz), GRID_US=94, MHZ=1845 =====
+## align
+=== as_is ===
+ph_4000000.bin: 4096 CTAs, kernel 1692.6 us, CTA time median 73.15 us (max 76.45), 2064.5 cycles per k-block, k-block 1119.0 ns
+R: wave 0 0.983, later waves mean 0.129 (min 0.061, max 0.320); random about 0.065
+=== scatter_1kb ===
+ph_7000000.bin: 4096 CTAs, kernel 1688.7 us, CTA time median 73.15 us (max 78.08), 2064.5 cycles per k-block, k-block 1119.0 ns
+R: wave 0 0.035, later waves mean 0.126 (min 0.026, max 0.221); random about 0.065
+=== ab_blocks ===
+ph_9000000.bin: 4096 CTAs, kernel 2047.6 us, CTA time median 73.15 us (max 78.69), 2070.5 cycles per k-block, k-block 1122.2 ns
+late: 0 CTAs missed their grid instant, 22 grid instants used for 22 waves (grid period is long enough)
+R: wave 0 1.000, later waves mean 0.533 (min 0.013, max 1.000); random about 0.065
+R by block of 4 waves: even blocks 1.000, odd blocks 0.019   cycles per k-block: even 2070.0, odd 2070.1
+
+## clock
+=== as_is ===
+test/scope_wave_align/as_is/logs/20261211_035549/ft.bin: 200 of 200 launches used, idle 1853 MHz
+  after start (us): 0-10: 1784  10-20: 1813  20-40: 1753  40-80: 1701  80-160: 1842  160-400: 1849  400-1200: 1852   (se up to 0.9)
+=== scatter_1kb ===
+test/scope_wave_align/scatter_1kb/logs/20261211_035606/ft.bin: 200 of 200 launches used, idle 1852 MHz
+  after start (us): 0-10: 1780  10-20: 1816  20-40: 1757  40-80: 1691  80-160: 1844  160-400: 1850  400-1200: 1852   (se up to 1.0)
+=== ab_blocks ===
+test/scope_wave_align/ab_blocks/logs/20261211_035624/ft.bin: 200 of 200 launches used, idle 1853 MHz
+  after start (us): 0-10: 1853  10-20: 1852  20-40: 1846  40-80: 1824  80-160: 1792  160-400: 1833  400-1200: 1833   (se up to 2.0)
+  176 launches on the grid; clock per wave: 1781 1821 1832 1831 1828 1830 1832 1831 1833 1831 1833 1832 1831 1832 1832 1831 1832 1833 1832 1831
+  clock per block of 4 waves: [0] 1816.2  [1] 1830.2  [2] 1832.3  [3] 1831.4  [4] 1832.0
+  odd blocks (scattered in the A/B kernel) - even blocks (aligned), block 0 left out: -1.37 +- 0.13 MHz
+
+## single
+SINGLE (isolated launches): TFLOPS max/mean/median/min, clock before launch (MHz), power (W), temp (C)
+upgate as_is        PASS max=324.0 mean=322.8 median=322.8 min=321.6  rel(median)=1.000 rel(mean)=1.000  clk=1845 P=119 T=37  runs=100
+upgate scatter_1kb  PASS max=323.9 mean=322.5 median=322.5 min=318.1  rel(median)=0.999 rel(mean)=0.999  clk=1845 P=120 T=38  runs=100
+upgate ab_blocks    PASS max=263.7 mean=261.5 median=262.2 min=252.2  rel(median)=0.812 rel(mean)=0.810  clk=1844 P=110 T=38  runs=100
+
+# ===== nvidia-smi -i 0 -lgc 2000,2000 (1995 MHz), GRID_US=90, MHZ=1995 =====
+## align
+=== as_is ===
+ph_4000000.bin: 4096 CTAs, kernel 1562.6 us, CTA time median 67.55 us (max 72.74), 2064.5 cycles per k-block, k-block 1034.8 ns
+R: wave 0 0.981, later waves mean 0.147 (min 0.039, max 0.271); random about 0.065
+=== scatter_1kb ===
+ph_7000000.bin: 4096 CTAs, kernel 1565.5 us, CTA time median 67.68 us (max 72.58), 2064.5 cycles per k-block, k-block 1034.8 ns
+R: wave 0 0.038, later waves mean 0.155 (min 0.059, max 0.404); random about 0.065
+=== ab_blocks ===
+ph_9000000.bin: 4096 CTAs, kernel 1958.0 us, CTA time median 68.22 us (max 73.15), 2070.5 cycles per k-block, k-block 1037.8 ns
+late: 0 CTAs missed their grid instant, 22 grid instants used for 22 waves (grid period is long enough)
+R: wave 0 1.000, later waves mean 0.533 (min 0.009, max 1.000); random about 0.065
+R by block of 4 waves: even blocks 1.000, odd blocks 0.019   cycles per k-block: even 2070.0, odd 2070.2
+
+## clock
+=== as_is ===
+test/scope_wave_align/as_is/logs/20261211_035806/ft.bin: 200 of 200 launches used, idle 2003 MHz
+  after start (us): 0-10: 1944  10-20: 1971  20-40: 1891  40-80: 1832  80-160: 1963  160-400: 2001  400-1200: 2002   (se up to 0.7)
+=== scatter_1kb ===
+test/scope_wave_align/scatter_1kb/logs/20261211_035824/ft.bin: 200 of 200 launches used, idle 2003 MHz
+  after start (us): 0-10: 1937  10-20: 1971  20-40: 1891  40-80: 1831  80-160: 1962  160-400: 2001  400-1200: 2002   (se up to 0.8)
+=== ab_blocks ===
+test/scope_wave_align/ab_blocks/logs/20261211_035842/ft.bin: 200 of 200 launches used, idle 2002 MHz
+  after start (us): 0-10: 2005  10-20: 2002  20-40: 1998  40-80: 1977  80-160: 1925  160-400: 1961  400-1200: 1963   (se up to 2.3)
+  184 launches on the grid; clock per wave: 1921 1946 1963 1962 1960 1961 1964 1963 1965 1963 1964 1964 1963 1965 1964 1963 1965 1966 1965 1964
+  clock per block of 4 waves: [0] 1948.0  [1] 1962.0  [2] 1963.7  [3] 1963.7  [4] 1965.1
+  odd blocks (scattered in the A/B kernel) - even blocks (aligned), block 0 left out: -1.56 +- 0.13 MHz
+=== control: all waves aligned (--stagger 6000000), same analysis ===
+  186 launches on the grid; clock per wave: 1919 1946 1963 1963 1961 1961 1963 1963 1962 1962 1964 1963 1964 1965 1963 1962 1963 1965 1965 1963
+  clock per block of 4 waves: [0] 1947.6  [1] 1962.2  [2] 1962.8  [3] 1963.6  [4] 1964.0
+  odd blocks (scattered in the A/B kernel) - even blocks (aligned), block 0 left out: -0.50 +- 0.12 MHz
+
+## single
+SINGLE (isolated launches): TFLOPS max/mean/median/min, clock before launch (MHz), power (W), temp (C)
+upgate as_is        PASS max=349.5 mean=348.5 median=348.5 min=346.8  rel(median)=1.000 rel(mean)=1.000  clk=1995 P=131 T=40  runs=100
+upgate scatter_1kb  PASS max=348.9 mean=347.9 median=348.0 min=340.7  rel(median)=0.999 rel(mean)=0.998  clk=1995 P=131 T=40  runs=100
+upgate ab_blocks    PASS max=274.2 mean=269.9 median=269.9 min=266.0  rel(median)=0.774 rel(mean)=0.774  clk=1993 P=118 T=40  runs=100
+
+
+# ===== grid period sweep (ab_blocks, 6 launches per value; CTAs that missed their grid instant) =====
+# 1850 lock: 84 us all launches fail, 86 us 3 of 6 fail, 88 us and above 0 of 6 -> 94 us used
+# 2000 lock: 80 us and below all fail, 82 us 1 of 6 fails, 84 us and above 0 of 6 -> 90 us used
+# default  : 71 us fails, 72 us and above pass -> 76 us used (results/wave_align_2026-12-11.txt)
+
+# ===== scattered blocks - aligned blocks, each inner block against the mean of its two neighbours =====
+# (scripts/wave_clock.py, 200 launches each; control = --stagger 6000000, all blocks aligned, same analysis)
+# clock     grid   ab_blocks            control
+# default   76 us  -0.64 +- 0.16 MHz    -0.14 +- 0.13 MHz
+# 2000      90 us  -0.79 +- 0.15 MHz    +0.16 +- 0.15 MHz
+# 1850      94 us  -1.15 +- 0.14 MHz    +0.28 +- 0.16 MHz
+# clock per block [0..4], ab_blocks / control:
+# default   2228.9 2266.1 2267.2 2266.5 2266.4  /  2228.3 2264.9 2266.6 2266.7 2265.8
+# 2000      1948.0 1962.0 1963.7 1963.7 1965.1  /  1947.6 1962.2 1962.8 1963.6 1964.0
+# 1850      1816.2 1830.2 1832.3 1831.4 1832.0  /  1815.7 1830.8 1831.6 1832.3 1831.7
+# The GPU was returned to the default clock afterwards (nvidia-smi -i 0 -rgc).

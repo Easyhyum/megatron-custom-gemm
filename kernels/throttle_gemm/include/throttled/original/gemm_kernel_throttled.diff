@@ -1,0 +1,135 @@
+--- cutlass/gemm/kernel/gemm.h
++++ throttled/gemm_kernel_throttled.h
+@@ -33,6 +33,11 @@
+     \brief Template for a pipelined GEMM kernel. Does not compute batching or support split-K.
+ */
+ 
++// Fork of cutlass/gemm/kernel/gemm.h (CUTLASS, BSD-3-Clause, see header above).
++// Changes for throttle_gemm (search for "throttle_gemm:"):
++//   * Params::thread_perm: optional [kThreadCount] table; the G2S copies of the main loop
++//     are issued as if this thread were thread_perm[threadIdx.x]
++//   * second pair of global iterators + Mma constructed with the permuted id
+ #pragma once
+ 
+ #include "cutlass/cutlass.h"
+@@ -56,7 +61,7 @@
+   typename ThreadblockSwizzle_,   ///! Threadblock swizzling function
+   bool SplitKSerial               ///! If true, code supporting split-K via serial reduction is enabled.
+ >
+-struct Gemm {
++struct GemmThrottled {
+ 
+   using Mma = Mma_;
+   using Epilogue = Epilogue_;
+@@ -88,6 +93,19 @@
+     int const *gather_A_indices;
+     int const *gather_B_indices;
+     int const *scatter_D_indices;
++    /// throttle_gemm: main-loop G2S thread permutation (nullptr = stock assignment)
++    unsigned short const *thread_perm = nullptr;
++    /// throttle_gemm: operands the permutation applies to (bit 0: A, bit 1: B)
++    int tg_perm_ops = 3;
++    /// throttle_gemm: optional [2] counters of the stagger mode 5 polls (hit, miss)
++    unsigned long long *tg_stats = nullptr;
++    /// throttle_gemm: optional [1], %globaltimer at the start of CTA 0
++    unsigned long long *tg_t0 = nullptr;
++    /// throttle_gemm diagnostic: no main-loop loads (timing only, results invalid)
++    bool tg_no_load = false;
++    /// throttle_gemm, SM stagger: CTAs 0 .. tg_sm_first-1 (the first wave) start their main loop
++    /// (cta / tg_sm_group) * tg_sm_ticks clock64 ticks after the prologue
++    unsigned tg_sm_ticks = 0, tg_sm_group = 16, tg_sm_first = 0;
+ 
+     //
+     // Methods
+@@ -146,7 +164,7 @@
+   //
+ 
+   CUTLASS_HOST_DEVICE
+-  Gemm() { } 
++  GemmThrottled() { } 
+ 
+   /// Determines whether kernel satisfies alignment
+   CUTLASS_HOST_DEVICE
+@@ -254,6 +272,34 @@
+       tb_offset_B,
+       params.gather_B_indices);
+ 
++    // throttle_gemm: iterators that copy the chunks of thread thread_perm[thread_idx]
++    int thread_idx_perm =
++        params.thread_perm != nullptr ? int(params.thread_perm[thread_idx]) : thread_idx;
++    int thread_idx_throttled = (params.tg_perm_ops & 1) ? thread_idx_perm : thread_idx;
++    int thread_idx_throttled_B = (params.tg_perm_ops & 2) ? thread_idx_perm : thread_idx;
++
++    typename Mma::IteratorA iterator_A_throttled(
++      params.params_A,
++      params.ref_A.data(),
++      {params.problem_size.m(), problem_size_k},
++      thread_idx_throttled,
++      tb_offset_A,
++      params.gather_A_indices);
++
++    typename Mma::IteratorB iterator_B_throttled(
++      params.params_B,
++      params.ref_B.data(),
++      {problem_size_k, params.problem_size.n()},
++      thread_idx_throttled_B,
++      tb_offset_B,
++      params.gather_B_indices);
++
++    if (params.tg_t0 != nullptr && threadIdx.x == 0 && blockIdx.x + blockIdx.y * gridDim.x == 0) {
++      unsigned long long g;
++      asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(g));
++      *params.tg_t0 = g;
++    }
++
+     // Broadcast the warp_id computed by lane 0 to ensure dependent code
+     // is compiled as warp-uniform.
+     int warp_idx = canonical_warp_idx_sync();
+@@ -264,15 +310,45 @@
+     //
+ 
+     // Construct thread-scoped matrix multiply
+-    Mma mma(shared_storage.main_loop, thread_idx, warp_idx, lane_idx);
++    Mma mma(shared_storage.main_loop, thread_idx, thread_idx_throttled, thread_idx_throttled_B, warp_idx, lane_idx);
++    // 16 bytes right after the CUTLASS shared storage hold the mbarriers of stagger mode 5
++    mma.set_no_load(params.tg_no_load);
++    {
++      unsigned const cta = blockIdx.x + blockIdx.y * gridDim.x;
++      if (params.tg_sm_ticks != 0 && cta < params.tg_sm_first)
++        mma.set_sm_delay((unsigned long long)(cta / params.tg_sm_group) * params.tg_sm_ticks);
++    }
++    mma.set_stagger(warp_idx, thread_idx,
++                    reinterpret_cast<char *>(&shared_storage) + (sizeof(SharedStorage) + 15) / 16 * 16,
++                    params.tg_stats);
+ 
+     typename Mma::FragmentC accumulators;
+ 
+     accumulators.clear();
+ 
++    // throttle_gemm, SM phase: time stamps of this CTA and the start delay that spreads the phases
++    unsigned long long tg_ph_start = 0;
++    if (Mma::kTgPhase) {
++      asm volatile("mov.u64 %0, %%clock64;" : "=l"(tg_ph_start));
++      if (Mma::kTgPhase >= 2) {
++        unsigned const cta = blockIdx.x + blockIdx.y * gridDim.x;
++        unsigned long long const delay = ((cta * 0x9E3779B1u) >> 20) & 2047u;   // ticks, about one k-block
++        unsigned long long now;
++        do { asm volatile("mov.u64 %0, %%clock64;" : "=l"(now)); } while (now - tg_ph_start < delay);
++      }
++    }
++
+     if (!kSplitKSerial || gemm_k_iterations > 0) {
+       // Compute threadblock-scoped matrix multiply-add
+-      mma(gemm_k_iterations, accumulators, iterator_A, iterator_B, accumulators);
++      mma(gemm_k_iterations, accumulators, iterator_A, iterator_B,
++          iterator_A_throttled, iterator_B_throttled, accumulators);
++    }
++
++    if ((Mma::kTgPhase == 1 || Mma::kTgPhase == 2) && thread_idx == 0 && params.tg_stats != nullptr) {
++      unsigned long long now;
++      asm volatile("mov.u64 %0, %%clock64;" : "=l"(now));
++      unsigned long long *rec = params.tg_stats + size_t(blockIdx.x + blockIdx.y * gridDim.x) * 4;
++      rec[0] = tg_ph_start; rec[1] = mma.tg_ph_time(0); rec[2] = mma.tg_ph_time(1); rec[3] = now;
+     }
+ 
+     //

@@ -81,7 +81,7 @@ def main(fn):
         print(f"{i:3d}{mark} {issue[i]:6.3f}  {land[i]:6.3f}  {'#' * int(round(land[i] * 160))}")
     quarter = land.reshape(4, 4).sum(axis=1); qi = issue.reshape(4, 4).sum(axis=1)
     for pp in range(parts):
-        print(f"part {pp}: issued at {(t_issue(off[0, pp]) if off[0, pp] > 0 else 0.0):.2f}, landed 50% +{lat_parts[pp,0]:.2f}  90% +{lat_parts[pp,1]:.2f} k-block")
+        print(f"part {pp}: issued at {(t_issue(off[0, pp]) if off[0, pp] > 0 else 0.0):.2f}, landed 50% +{lat_parts[pp,0]:.2f}  90% +{lat_parts[pp,1]:.2f}  99% +{lat_parts[pp,2]:.2f} k-block")
     print("quarters issued " + " ".join(f"{x:.2f}" for x in qi) + "   landed " + " ".join(f"{x:.2f}" for x in quarter))
     print(f"SUMMARY mode={mode} peak_issue={issue.max()*NB:.2f} peak_land={land.max()*NB:.2f} "
           f"max_quarter_issue={qi.max():.2f} max_quarter_land={quarter.max():.2f} "

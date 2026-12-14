@@ -1,0 +1,54 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>7. 초반 wave 지연의 원인 · throttle_gemm 실험 보고서</title><style>
+:root{--bg:#fbfbfa;--fg:#1c1c1c;--mut:#666;--line:#d9d9d6;--head:#efefec;--acc:#1f5fbf;--navbg:#f3f3f0;--warn:#fff6dc;--code:#f0f0ed}
+@media (prefers-color-scheme:dark){:root{--bg:#17181a;--fg:#e6e6e3;--mut:#9a9a96;--line:#3a3b3e;--head:#24262a;--acc:#7fb0ff;--navbg:#1e2023;--warn:#3a3214;--code:#24262a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,"Segoe UI","Noto Sans KR","Malgun Gothic",sans-serif}
+.wrap{display:flex;min-height:100vh}nav{width:250px;flex:none;background:var(--navbg);border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:15px;margin:0 0 4px}nav p{font-size:12px;color:var(--mut);margin:0 0 14px}
+nav a{display:block;padding:6px 10px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px}nav a:hover{background:var(--head)}nav a.cur{background:var(--acc);color:#fff}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1.t{font-size:24px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:5px;border-bottom:1px solid var(--line)}h3{font-size:16px;margin:24px 0 8px}
+p.lead{font-size:16px;margin:8px 0 18px}.mut{color:var(--mut);font-size:13px}
+.tw{overflow-x:auto;margin:10px 0 16px}table{border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;white-space:nowrap}th{background:var(--head);font-weight:600;text-align:center}
+td:first-child,th:first-child{text-align:left}td.l{text-align:left;white-space:normal}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px}pre{background:var(--code);padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.45}
+.note{background:var(--warn);border-left:4px solid #d9a400;padding:10px 14px;margin:14px 0;border-radius:4px}
+.box{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:14px 0}
+details{border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:6px 12px}summary{cursor:pointer;font-weight:600}
+.pn{display:flex;justify-content:space-between;margin-top:40px;border-top:1px solid var(--line);padding-top:14px}.pn a{color:var(--acc);text-decoration:none}
+ul{padding-left:22px}li{margin:3px 0}
+@media (max-width:820px){.wrap{display:block}nav{width:auto;height:auto;position:static}main{padding:18px}}
+</style></head><body><div class="wrap"><nav><h1>throttle_gemm 실험 보고서</h1>
+<p>2026-12-09 · RTX PRO 6000 Blackwell Server Edition, GPU 0</p><a href="index.html">개요와 결론</a><a href="setup.html">1. 커널과 실험 도구</a><a href="cycles.html">2. cycle 수와 시간 축</a><a href="landing.html">2-1. 설정별 load 도착 분포</a><a href="reuse_evict.html">3. 재사용 횟수와 L2 우선순위</a><a href="order_commit.html">4. load 순서와 stage commit</a><a href="clock_lock.html">5. 클럭 고정 실험</a><a href="upgate_loss.html">6. up+gate 손실 분석</a><a href="wave_cause.html" class=cur>7. 초반 wave 지연의 원인</a><a href="power.html">8. 전력 spike 관점</a><a href="scope_plan.html">9. 오실로스코프 실험 계획</a><a href="raw.html">10. 원자료</a></nav><main><h1 class="t">7. 초반 wave 지연의 원인</h1>
+<p class="lead">초반 wave의 지연은 A, B의 L2 miss만으로는 설명되지 않습니다. 직전 실행이 L2에 남긴 내용과 188개 CTA의 동시 시작이 겹칠 때만 생기고, 둘 중 하나만 없애도 사라집니다.</p>
+<h2>실험 방법 (up+gate, 2000 MHz 고정)</h2>
+<ul>
+<li><b>L2 상태 조작 (<code>--pre N</code>):</b> 매 실행 직전에 읽기 전용 커널을 돌립니다. 1 = 1 GiB 임시 버퍼를 읽어 L2를 비움, 4 = B 읽기, 2 = A 읽기. 이 커널은 wave 0의 시작 시각을 흩뜨리지 않습니다(시작 폭 0.1 µs 그대로).</li>
+<li><b>동시 시작 깨기 (phase code 5):</b> wave 0의 CTA만 0 ~ 33 µs 범위로 임의 지연시켜 시작합니다. 이후 wave는 그 어긋남을 물려받습니다.</li>
+</ul>
+<h2>결과: CTA 시작 ~ k-block 16의 평균 cycle (trace 3회)</h2>
+<div class="tw"><table><thead><tr><th>설정</th><th>조건</th><th>wave 0</th><th>wave 1</th><th>wave 2</th><th>wave 3 ~ 4</th><th>wave 5 ~ 9</th><th>wave 10 ~ 14</th><th>wave 15 ~ 21</th><th>k-block당</th><th>끝 구간</th><th>CTA 합계</th></tr></thead><tbody><tr><td>baseline</td><td>그대로</td><td>39,163</td><td>41,653</td><td>41,356</td><td>40,126</td><td>38,708</td><td>38,231</td><td>38,063</td><td>2,064.6</td><td>30,845</td><td>135,718</td></tr><tr><td>baseline</td><td>L2 비움 (pre 1)</td><td>39,496</td><td>38,729</td><td>38,653</td><td>38,514</td><td>38,629</td><td>38,316</td><td>38,167</td><td>2,064.5</td><td>30,822</td><td>135,336</td></tr><tr><td>baseline</td><td>L2 비움 + A, B 올림 (pre 7)</td><td>38,224</td><td>38,749</td><td>38,672</td><td>38,616</td><td>39,077</td><td>38,298</td><td>38,121</td><td>2,064.6</td><td>30,830</td><td>135,381</td></tr><tr><td>baseline</td><td>L2 비움 + B (pre 5)</td><td>38,435</td><td>38,711</td><td>38,606</td><td>38,486</td><td>38,539</td><td>38,257</td><td>38,052</td><td>2,064.6</td><td>30,821</td><td>135,211</td></tr><tr><td>baseline</td><td>L2 비움 + A (pre 3)</td><td>38,387</td><td>38,765</td><td>38,658</td><td>38,514</td><td>38,700</td><td>38,241</td><td>38,077</td><td>2,064.6</td><td>30,828</td><td>135,264</td></tr><tr><td>baseline</td><td>A, B만 올림 (pre 6)</td><td>38,348</td><td>39,982</td><td>38,822</td><td>38,386</td><td>38,537</td><td>38,332</td><td>38,136</td><td>2,064.6</td><td>30,828</td><td>135,316</td></tr><tr><td>baseline</td><td>시작 흩뜨림</td><td>38,088</td><td>37,950</td><td>37,972</td><td>37,975</td><td>37,974</td><td>37,972</td><td>37,950</td><td>2,064.5</td><td>30,872</td><td>134,907</td></tr><tr><td>baseline</td><td>시작 흩뜨림 + pre 7</td><td>38,061</td><td>37,926</td><td>37,912</td><td>37,942</td><td>37,955</td><td>37,949</td><td>37,958</td><td>2,064.5</td><td>30,876</td><td>134,895</td></tr><tr><td>C0</td><td>그대로</td><td>40,221</td><td>41,894</td><td>42,228</td><td>40,877</td><td>39,982</td><td>38,978</td><td>38,497</td><td>2,072.4</td><td>31,270</td><td>137,159</td></tr><tr><td>C0</td><td>L2 비움 (pre 1)</td><td>40,551</td><td>38,915</td><td>38,269</td><td>38,102</td><td>38,615</td><td>38,607</td><td>38,252</td><td>2,072.2</td><td>31,266</td><td>136,117</td></tr><tr><td>C0</td><td>L2 비움 + A, B 올림 (pre 7)</td><td>38,860</td><td>38,855</td><td>38,093</td><td>38,028</td><td>38,114</td><td>38,023</td><td>37,857</td><td>2,072.1</td><td>31,257</td><td>135,636</td></tr><tr><td>C0</td><td>L2 비움 + B (pre 5)</td><td>39,451</td><td>38,771</td><td>38,360</td><td>38,082</td><td>38,473</td><td>38,394</td><td>37,936</td><td>2,072.1</td><td>31,255</td><td>135,866</td></tr><tr><td>C0</td><td>L2 비움 + A (pre 3)</td><td>39,126</td><td>38,791</td><td>38,362</td><td>38,094</td><td>39,292</td><td>38,592</td><td>37,937</td><td>2,071.9</td><td>31,271</td><td>136,099</td></tr><tr><td>C0</td><td>A, B만 올림 (pre 6)</td><td>39,138</td><td>39,922</td><td>38,717</td><td>38,105</td><td>38,908</td><td>38,434</td><td>38,039</td><td>2,072.0</td><td>31,261</td><td>136,069</td></tr><tr><td>C0</td><td>시작 흩뜨림</td><td>37,334</td><td>37,579</td><td>37,615</td><td>37,617</td><td>37,622</td><td>37,596</td><td>37,609</td><td>2,071.5</td><td>31,276</td><td>135,159</td></tr><tr><td>C0</td><td>시작 흩뜨림 + pre 7</td><td>37,310</td><td>37,579</td><td>37,570</td><td>37,577</td><td>37,601</td><td>37,594</td><td>37,605</td><td>2,071.4</td><td>31,281</td><td>135,148</td></tr><tr><td>BBBBAA + stage commit</td><td>그대로</td><td>39,885</td><td>42,100</td><td>42,246</td><td>40,552</td><td>39,516</td><td>38,547</td><td>38,327</td><td>2,071.8</td><td>31,256</td><td>136,832</td></tr><tr><td>BBBBAA + stage commit</td><td>L2 비움 (pre 1)</td><td>40,158</td><td>39,028</td><td>38,582</td><td>38,409</td><td>39,134</td><td>38,789</td><td>38,471</td><td>2,071.7</td><td>31,258</td><td>136,351</td></tr><tr><td>BBBBAA + stage commit</td><td>L2 비움 + A, B 올림 (pre 7)</td><td>38,828</td><td>39,101</td><td>38,389</td><td>38,338</td><td>38,427</td><td>38,369</td><td>38,271</td><td>2,071.7</td><td>31,248</td><td>135,946</td></tr><tr><td>BBBBAA + stage commit</td><td>시작 흩뜨림</td><td>37,359</td><td>37,705</td><td>37,717</td><td>37,715</td><td>37,730</td><td>37,723</td><td>37,720</td><td>2,069.9</td><td>31,322</td><td>135,264</td></tr><tr><td>BBBBAA + stage commit</td><td>시작 흩뜨림 + pre 7</td><td>37,381</td><td>37,687</td><td>37,683</td><td>37,705</td><td>37,717</td><td>37,721</td><td>37,723</td><td>2,070.0</td><td>31,319</td><td>135,258</td></tr></tbody></table></div>
+<h2>해석</h2>
+<ul>
+<li><b>A, B의 L2 hit 효과는 wave 0에만 있습니다.</b> "L2 비움"과 "A, B 올림"을 비교하면 wave 0만 1,300 ~ 1,700 cycle 빨라지고, wave 1 이후는 baseline에서 차이가 없습니다(C0는 100 ~ 600 cycle).</li>
+<li><b>wave 1 ~ 4의 지연은 L2를 비우기만 해도 사라집니다.</b> baseline wave 1이 41,653 → 38,729입니다. A, B를 올리지 않았는데도 사라지므로 A, B miss 때문이 아닙니다. 비우기 전의 L2에는 직전 실행이 쓴 C가 남아 있었으므로 그 내용이 원인 쪽입니다.</li>
+<li><b>시작을 흩뜨리면 L2를 건드리지 않아도 전부 사라집니다.</b> 모든 wave가 같은 값으로 평평해지고, A, B를 미리 올려도 더 좋아지지 않습니다.</li>
+<li><b>기전은 추정입니다.</b> 남아 있던 C가 밀려나며 DRAM에 다시 쓰이는 과정이 동시에 시작한 CTA들의 load와 경합한다고 보지만, 직접 확인하지 못했습니다.</li>
+<li>같은 GEMM을 연달아 실행하는 벤치마크 방식 때문에 생기는 부분이 큽니다. 실제 사용에서는 직전에 무엇이 돌았는지에 따라 달라집니다.</li>
+</ul>
+<h2>C0 손실에 미치는 영향</h2>
+<div class="tw"><table><thead><tr><th>조건</th><th>C0 (CTA 전체 시간, baseline 대비)</th><th>BBBBAA + stage commit</th></tr></thead><tbody><tr><td>그대로</td><td>+1.06%</td><td>+0.82%</td></tr><tr><td>L2 비움 + A, B 올림</td><td>+0.19%</td><td>+0.42%</td></tr><tr><td>시작 흩뜨림</td><td>+0.19%</td><td>+0.26%</td></tr></tbody></table></div>
+<ul>
+<li>up+gate에서 C0 손실 1% 중 약 0.85%p는 이 초반 wave 현상과의 상호작용이었습니다.</li>
+<li>stage commit이 "그대로" 조건에서 C0보다 좋았던 것은 이 현상을 완화했기 때문입니다. 현상이 없는 조건에서는 C0가 더 좋습니다.</li>
+</ul>
+<h2>TFLOPS (시작 흩뜨림, <code>--pre</code> 없이 5회 중앙값)</h2>
+<div class="tw"><table><thead><tr><th>설정</th><th>2000 고정, 동시 시작</th><th>2000 고정, 시작 흩뜨림</th><th>default, 동시 시작</th><th>default, 시작 흩뜨림</th></tr></thead><tbody><tr><td>baseline</td><td>349.6</td><td>347.8</td><td>413.7</td><td>407.7</td></tr><tr><td>C0</td><td>344.6</td><td>347.3</td><td>405.7</td><td>406.2</td></tr><tr><td>BBBBAA + stage commit</td><td>345.6</td><td>346.9</td><td>405.8</td><td>–</td></tr></tbody></table></div>
+<ul>
+<li>2000 고정에서 C0는 +0.8% 빨라지고 baseline과의 차이가 −1.4%에서 −0.14%로 줄어듭니다.</li>
+<li>baseline이 느려지는 것은 wave 0 지연(최대 33 µs)이 측정 시간에 들어가기 때문입니다. 지연 폭은 한 값만 시험했습니다.</li>
+<li>default 열은 클럭 측정과 함께 한 번씩 잰 값이라 참고용입니다.</li>
+<li><code>--pre</code> 조건은 타이머에 읽기 커널이 포함되어 TFLOPS가 유효하지 않아 CTA cycle로만 비교했습니다.</li>
+</ul>
+<div class="pn"><a href="upgate_loss.html">← 6. up+gate 손실 분석</a><a href="power.html">8. 전력 spike 관점 →</a></div></main></div></body></html>

@@ -1,0 +1,63 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3. 재사용 횟수와 L2 우선순위 · throttle_gemm 실험 보고서</title><style>
+:root{--bg:#fbfbfa;--fg:#1c1c1c;--mut:#666;--line:#d9d9d6;--head:#efefec;--acc:#1f5fbf;--navbg:#f3f3f0;--warn:#fff6dc;--code:#f0f0ed}
+@media (prefers-color-scheme:dark){:root{--bg:#17181a;--fg:#e6e6e3;--mut:#9a9a96;--line:#3a3b3e;--head:#24262a;--acc:#7fb0ff;--navbg:#1e2023;--warn:#3a3214;--code:#24262a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,"Segoe UI","Noto Sans KR","Malgun Gothic",sans-serif}
+.wrap{display:flex;min-height:100vh}nav{width:250px;flex:none;background:var(--navbg);border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:15px;margin:0 0 4px}nav p{font-size:12px;color:var(--mut);margin:0 0 14px}
+nav a{display:block;padding:6px 10px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px}nav a:hover{background:var(--head)}nav a.cur{background:var(--acc);color:#fff}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1.t{font-size:24px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:5px;border-bottom:1px solid var(--line)}h3{font-size:16px;margin:24px 0 8px}
+p.lead{font-size:16px;margin:8px 0 18px}.mut{color:var(--mut);font-size:13px}
+.tw{overflow-x:auto;margin:10px 0 16px}table{border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;white-space:nowrap}th{background:var(--head);font-weight:600;text-align:center}
+td:first-child,th:first-child{text-align:left}td.l{text-align:left;white-space:normal}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px}pre{background:var(--code);padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.45}
+.note{background:var(--warn);border-left:4px solid #d9a400;padding:10px 14px;margin:14px 0;border-radius:4px}
+.box{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:14px 0}
+details{border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:6px 12px}summary{cursor:pointer;font-weight:600}
+.pn{display:flex;justify-content:space-between;margin-top:40px;border-top:1px solid var(--line);padding-top:14px}.pn a{color:var(--acc);text-decoration:none}
+ul{padding-left:22px}li{margin:3px 0}
+@media (max-width:820px){.wrap{display:block}nav{width:auto;height:auto;position:static}main{padding:18px}}
+</style></head><body><div class="wrap"><nav><h1>throttle_gemm 실험 보고서</h1>
+<p>2026-12-09 · RTX PRO 6000 Blackwell Server Edition, GPU 0</p><a href="index.html">개요와 결론</a><a href="setup.html">1. 커널과 실험 도구</a><a href="cycles.html">2. cycle 수와 시간 축</a><a href="landing.html">2-1. 설정별 load 도착 분포</a><a href="reuse_evict.html" class=cur>3. 재사용 횟수와 L2 우선순위</a><a href="order_commit.html">4. load 순서와 stage commit</a><a href="clock_lock.html">5. 클럭 고정 실험</a><a href="upgate_loss.html">6. up+gate 손실 분석</a><a href="wave_cause.html">7. 초반 wave 지연의 원인</a><a href="power.html">8. 전력 spike 관점</a><a href="scope_plan.html">9. 오실로스코프 실험 계획</a><a href="raw.html">10. 원자료</a></nav><main><h1 class="t">3. 재사용 횟수와 L2 우선순위</h1>
+<p class="lead">재사용 횟수로 보면 A를 오래 남기고 B와 C는 먼저 내보내는 것이 맞지만, 실제로 L2 우선순위 hint를 적용한 실험은 어느 것도 이득이 없었습니다.</p>
+<h2>재사용 횟수 (격자에서 계산)</h2>
+<p>CTA (bx, by)는 A의 행 [128·bx, +128) 전체 K와 B의 열 [256·by, +256) 전체 K를 읽습니다. 따라서 A tile은 N/256번, B tile은 M/128번 읽히고, C tile은 한 번 쓰이고 읽히지 않습니다.</p>
+<div class="tw"><table><thead><tr><th>shape</th><th>A tile 수 x 크기</th><th>A tile당 읽기</th><th>B tile 수 x 크기</th><th>B tile당 읽기</th><th>C 합계</th><th>C 읽기</th></tr></thead><tbody><tr><td>O-proj</td><td>64 x 0.5 MB</td><td>8</td><td>8 x 1.0 MB</td><td>64</td><td>32 MB</td><td>0</td></tr><tr><td>down</td><td>64 x 2.0 MB</td><td>8</td><td>8 x 4.0 MB</td><td>64</td><td>32 MB</td><td>0</td></tr><tr><td>up+gate</td><td>64 x 0.5 MB</td><td>64</td><td>64 x 1.0 MB</td><td>64</td><td>256 MB</td><td>0</td></tr><tr><td>LM head</td><td>64 x 0.5 MB</td><td>501</td><td>501 x 1.0 MB</td><td>64</td><td>2,004 MB</td><td>0</td></tr></tbody></table></div>
+<h2>재사용 간격 (측정, default 클럭)</h2>
+<div class="tw"><table><thead><tr><th>shape</th><th>A: 같은 tile 재읽기 간격 중앙값</th><th>A: tile이 쓰이는 기간</th><th>B: 재읽기 간격 중앙값</th><th>B: 1 k-block 안의 재읽기 비율</th><th>B: tile이 쓰이는 기간</th></tr></thead><tbody><tr><td>O-proj</td><td>0.74 k-block</td><td>커널 전체 (201 중 201)</td><td>0.00</td><td>99.6%</td><td>66 k-block</td></tr><tr><td>down</td><td>1.37 k-block</td><td>커널 전체 (768 중 766)</td><td>0.00</td><td>99.6%</td><td>259 k-block</td></tr><tr><td>up+gate</td><td>7.46 k-block</td><td>커널 전체 (1,511 중 1,503)</td><td>0.03</td><td>96.9%</td><td>71 k-block</td></tr><tr><td>LM head</td><td>22.50 k-block</td><td>커널 전체 (11,605 중 11,592)</td><td>0.21</td><td>95.6%</td><td>87 k-block</td></tr></tbody></table></div>
+<ul>
+<li><b>A</b>는 커널 내내 다시 쓰이고 간격이 깁니다. LM head에서는 같은 A 조각을 다시 읽는 사이에 A + B 약 93 MB가 올라오고 C 4 MB가 쓰입니다.</li>
+<li><b>B</b>는 64개 CTA가 거의 동시에 읽고, 한 tile은 65 ~ 87 k-block(down은 259) 동안만 쓰입니다.</li>
+<li><b>C</b>는 wave마다 12.0 MB가 쓰이고 다시 읽히지 않습니다. A + B load량 대비 4.2%(down은 1.0%)입니다.</li>
+<li>여기서 나오는 우선순위는 "A 오래 유지, B 먼저, C 먼저"입니다. 이 조합(<code>--stagger 500082003 --c-evict first</code>)은 아직 빌드와 측정을 하지 않았습니다.</li>
+</ul>
+
+<h2>hint가 L2에 실제로 작용하는가</h2>
+<p>32 MB 영역 R을 읽어 L2에 올린 뒤 W MB를 쓰고, R을 다시 읽는 시간(ms)을 쟀습니다. L2에 남아 있으면 0.012, 전부 밀려났으면 0.049입니다.</p>
+<div class="tw"><table><thead><tr><th>store 종류 (R = 32 MB)</th><th>W = 0</th><th>16</th><th>64</th><th>128</th><th>256</th><th>1,024 MB</th></tr></thead><tbody><tr><td>그대로</td><td>0.013</td><td>0.012</td><td>0.012</td><td>0.052</td><td>0.050</td><td>0.049</td></tr><tr><td>evict_first</td><td>0.012</td><td>0.012</td><td>0.013</td><td>0.024</td><td>0.024</td><td>0.026</td></tr><tr><td>evict_last</td><td>0.013</td><td>0.012</td><td>0.037</td><td>0.051</td><td>0.050</td><td>0.049</td></tr><tr><td>evict_normal</td><td>0.012</td><td>0.012</td><td>0.039</td><td>0.051</td><td>0.050</td><td>0.049</td></tr></tbody></table></div>
+<ul>
+<li>evict_first로 쓰면 R의 일부가 남습니다(0.050 → 0.024 ms). 보호는 부분적입니다.</li>
+<li><code>prefetch evict_last</code>도 32 MB 영역은 일부 지키지만(0.051 → 0.025 ms) evict_normal과 차이가 없고, 64 MB와 128 MB 영역은 지키지 못합니다.</li>
+</ul>
+
+<h2>실험 1: C store에 evict_first (default 클럭)</h2>
+<div class="tw"><table><thead><tr><th>shape</th><th>설정</th><th>off</th><th>first</th><th>last</th><th>normal</th></tr></thead><tbody><tr><td>O-proj</td><td>baseline</td><td>366.1</td><td>366.2 (+0.03%)</td><td>364.7 (−0.38%)</td><td>364.8 (−0.36%)</td></tr><tr><td>O-proj</td><td>C0</td><td>365.8</td><td>366.1 (+0.08%)</td><td>365.7 (−0.03%)</td><td>366.3 (+0.14%)</td></tr><tr><td>down</td><td>baseline</td><td>391.4</td><td>391.9 (+0.13%)</td><td>376.8 (−3.73%)</td><td>374.9 (−4.22%)</td></tr><tr><td>down</td><td>C0</td><td>391.1</td><td>391.9 (+0.20%)</td><td>388.5 (−0.66%)</td><td>392.0 (+0.23%)</td></tr><tr><td>up+gate</td><td>baseline</td><td>410.3</td><td>410.8 (+0.12%)</td><td>410.3 (0.00%)</td><td>409.9 (−0.10%)</td></tr><tr><td>up+gate</td><td>C0</td><td>404.6</td><td>405.1 (+0.12%)</td><td>405.4 (+0.20%)</td><td>404.6 (0.00%)</td></tr><tr><td>LM head</td><td>baseline</td><td>393.5</td><td>393.2 (−0.08%)</td><td>390.9 (−0.66%)</td><td>393.1 (−0.10%)</td></tr><tr><td>LM head</td><td>C0</td><td>387.9</td><td>391.8 (+1.01%)</td><td>388.1 (+0.05%)</td><td>392.1 (+1.08%)</td></tr></tbody></table></div>
+<p>이 실행들은 설정 안에서의 편차가 5 ~ 6%라서 0.몇 %의 차이는 가를 수 없습니다. 착지 꼬리(99% 착지 시점)도 off와 first가 같았습니다. 클럭을 고정한 뒤의 측정(5장)에서도 C0와 C0 + C first는 편차 안에서 같습니다.</p>
+
+<h2>실험 2: A에 prefetch evict_last (default 클럭)</h2>
+<div class="tw"><table><thead><tr><th>shape</th><th>baseline</th><th>C0</th><th>BBBBAA</th><th>A prefetch</th><th>BBBBAA + A prefetch</th></tr></thead><tbody><tr><td>O-proj</td><td>345.7</td><td>345.8 (+0.0%)</td><td>345.8 (+0.0%)</td><td>341.0 (−1.4%)</td><td>341.3 (−1.3%)</td></tr><tr><td>down</td><td>368.9</td><td>368.8 (−0.0%)</td><td>369.4 (+0.1%)</td><td>361.3 (−2.1%)</td><td>362.6 (−1.7%)</td></tr><tr><td>up+gate</td><td>413.0</td><td>406.1 (−1.7%)</td><td>406.4 (−1.6%)</td><td>400.4 (−3.1%)</td><td>399.6 (−3.2%)</td></tr><tr><td>LM head</td><td>396.5</td><td>395.3 (−0.3%)</td><td>395.7 (−0.2%)</td><td>386.1 (−2.6%)</td><td>386.6 (−2.5%)</td></tr></tbody></table></div>
+<p>prefetch는 1.3 ~ 2.6%의 비용이 들고 착지 꼬리도 길어집니다.</p>
+
+<h2>실험 3: A, B의 cp.async에 우선순위 hint (AABBBB 순서)</h2>
+<div class="tw"><table><thead><tr><th>설정</th><th>클럭</th><th>O-proj</th><th>down</th><th>up+gate</th><th>LM head</th></tr></thead><tbody><tr><td>① B last + C first</td><td>default</td><td>–</td><td>–</td><td>405.1 (−2.21%)</td><td>396.6 (−0.74%)</td></tr><tr><td>① B last + C first</td><td>2000</td><td>307.5 (−0.06%)</td><td>333.5 (−0.15%)</td><td>343.3 (−1.55%)</td><td>356.4 (−0.22%)</td></tr><tr><td>① B last + C first</td><td>1850</td><td>284.4 (−0.07%)</td><td>309.4 (0.00%)</td><td>320.4 (−0.71%)</td><td>328.9 (−0.15%)</td></tr><tr><td>② A first + C first</td><td>default</td><td>–</td><td>–</td><td>395.3 (−4.59%)</td><td>369.2 (−7.60%)</td></tr><tr><td>② A first + C first</td><td>2000</td><td>307.7 (0.00%)</td><td>333.9 (−0.03%)</td><td>339.6 (−2.61%)</td><td>343.0 (−3.98%)</td></tr><tr><td>② A first + C first</td><td>1850</td><td>284.4 (−0.07%)</td><td>309.3 (−0.03%)</td><td>318.1 (−1.43%)</td><td>326.2 (−0.97%)</td></tr></tbody></table></div>
+<h3>착지: up+gate, 기한 시점 미착지 (조각 0 = A, 조각 1과 2 = B)</h3>
+<div class="tw"><table><thead><tr><th>설정</th><th>default</th><th>2000 고정</th><th>1850 고정</th></tr></thead><tbody><tr><td>C0</td><td>3.80 / 0.46 / 1.34%</td><td>0.52 / 0.03 / 0.09%</td><td>0.04 / 0.00 / 0.01%</td></tr><tr><td>① B last + C first</td><td>4.01 / 0.82 / 2.01%</td><td>0.69 / 0.07 / 0.21%</td><td>0.22 / 0.02 / 0.09%</td></tr><tr><td>② A first + C first</td><td>11.7 / 2.61 / 4.88%</td><td>7.27 / 1.01 / 2.12%</td><td>3.70 / 0.24 / 0.62%</td></tr></tbody></table></div>
+<ul>
+<li>①은 C0보다 0.4 ~ 0.6% 느리고 꼬리는 그대로이며, hint가 붙은 load는 초반에 더 늦게 착지합니다.</li>
+<li>②는 재사용 횟수에서 예상한 대로 가장 나쁩니다. A는 가장 오래 다시 쓰이는 데이터인데 먼저 밀려나기 때문입니다.</li>
+<li>②의 default trace는 커널이 대기에서 멈추는 시간이 길어 시간축이 틀어져 있습니다. 그 수치는 근사입니다.</li>
+<li>hint가 붙은 cp.async는 명령 형식이 달라집니다(zero-fill 형식). 그 형식 자체의 비용은 hint 효과와 분리하지 않았습니다.</li>
+</ul>
+<div class="pn"><a href="landing.html">← 2-1. 설정별 load 도착 분포</a><a href="order_commit.html">4. load 순서와 stage commit →</a></div></main></div></body></html>

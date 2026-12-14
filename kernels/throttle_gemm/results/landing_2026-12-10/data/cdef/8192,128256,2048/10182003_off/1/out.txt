@@ -1,0 +1,5 @@
+BW trace written to bw_10182003.bin (t_kblock_us=1.05184 tflops=374.83)
+mode=gemm mnk=8192,128256,2048 tile=128x256x32 stages=4 k1=1 k2=1 method=conflict+stagger10182003 wavefront/instr=4
+  CTAs=32064 threads=256 smem=99904B blocks/SM=1 SMs=188
+  time median=11.4812 ms  min=10.7873 ms  (50 iters)
+  GEMM 374.8 TFLOPS, 1.0518 us per k-block

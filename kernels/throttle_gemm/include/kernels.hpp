@@ -45,6 +45,7 @@ struct CGemmArgs {
   int stagger = 0;               // time staggering of the main-loop copies (0 = stock)
   unsigned sm_ticks = 0, sm_group = 16, sm_first = 0;   // SM stagger (see gemm_kernel_throttled.h)
   int perm_ops = 3;              // operands thread_perm applies to (bit 0: A, bit 1: B)
+  int c_hint = 0;                // L2 eviction priority of the C stores: 0 stock, 1 evict_first, 2 evict_last, 3 evict_normal
   bool no_load = false;          // diagnostic: main loop issues no cp.async (results invalid)
   unsigned long long* t0 = nullptr;      // device [1]: %globaltimer at the start of CTA 0 (freq trace)
   unsigned long long* stats = nullptr;   // device [32]: mode 5 poll hits / misses, or trace counters
@@ -56,6 +57,8 @@ void freqmon_launch(unsigned long long* buf, int n, unsigned step, size_t smem, 
 
 bool cgemm_prepare(const TileShape& ts, int stages, LaunchInfo* info, int stagger = 0);
 void cgemm_launch(const TileShape& ts, int stages, const CGemmArgs& a, void* stream);
+/// N0: read `bytes` at p (one word per 32 B) so that the range passes through the L2 cache
+void touch_launch(const void* p, size_t bytes);
 // Bank slot of the G2S chunks of each thread in the CUTLASS SMEM layout (host side).
 std::vector<int> cgemm_thread_slots(const TileShape& ts, int stages);
 // Global coordinates of every G2S access of each thread: triples {isB, strided, contiguous}.

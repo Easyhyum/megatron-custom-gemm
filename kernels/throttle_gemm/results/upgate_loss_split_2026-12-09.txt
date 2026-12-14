@@ -1,0 +1,45 @@
+Where the up+gate loss of C0 comes from, and why B-first + stage commit loses less. GPU 0 locked at 2000 MHz, 2026-12-09
+M,N,K = 8192,16384,2048 (4096 CTAs, 64 k-blocks per CTA), build_n0/n0_bench.
+
+1) TFLOPS, 12 interleaved runs, with loads and with --no-load (main loop issues no cp.async, prologue still loads)
+   setting                      with loads: median, sd, vs baseline     --no-load: median, vs baseline --no-load
+   baseline 0                   348.70  0.03                            348.25
+   C0 82003                     345.10  0.34  -1.03 %                   346.50  -0.50 %
+   C0 + C first                 344.85  0.39  -1.10 %                   351.90  +1.05 %
+   B first 10082003             345.60  0.36  -0.89 %                   346.85  -0.40 %
+   B first + commit 50082003    346.00  0.23  -0.77 %                   346.85  -0.40 %
+   C0 -> B first + commit: +0.91 TFLOPS (means), standard error 0.12.
+
+2) Time of one CTA in clock64 ticks, 3 trace runs x 4096 CTAs, mean (median) [p90, p99]
+   segment               baseline 1000000                 C0 1082003                        B first + commit 51082003
+   start .. k-block 16   38745 (38405) [40829, 42594]     39483 (39186) [42111, 43553]      39350 (39299) [41223, 42582]
+   k-block 16 .. 48      66068 = 2064.6 per k-block       66311 = 2072.2 per k-block        66298 = 2071.8 per k-block
+   k-block 48 .. end     30840 (30705)                    31262 (31134)                     31266 (31214)
+   total                 135652                           137055 (+1404, +1.03 %)           136913 (+1261, +0.93 %)
+   difference to baseline: start +738 / +605, middle +243 / +230, end +423 / +426
+   --no-load: middle +222 / +206, end +431 / +475 (same as with loads); start medians equal (38445 / 38420 / 38489)
+
+3) Landing by stage index inside the CTA (scripts in the session scratchpad, landing traces of clock_lock_2000):
+   stages 16-63 have landed >= 99.4 % at +0.75..1.0 k-block after issue in C0 and in B first + commit;
+   stages 0-7 are clearly later in every setting including the baseline (e.g. C0 part 0, stages 2-3: 75 % landed
+   at +1.0..1.5). These early-stage numbers are coarse: one poll per k-block and a time base bent by the stalls.
+
+4) Split by wave (wave = CTA index / 188; a globaltimer trace confirms that index order = start order, 100 %).
+   CTA start spread inside a wave (p5-p95): wave 0 0.1 us, wave 1 1.5 us, wave 5 6.9 us, wave 10 20.9 us, wave 20 35.9 us.
+   a) start .. k-block 16, mean ticks (3 traces)     baseline    C0       B first + commit
+      wave 0                                         39329       39837    39964
+      wave 1                                         41325       41565    41798
+      wave 2                                         41408       41965    41310
+      waves 3-4                                      39758       41053    39625
+      waves 5-9                                      38547       39988    39065
+      waves 10-14                                    38242       39025    38927
+      waves 15-19                                    38130       38370    39161
+      waves 20-21                                    38029       37951    38736
+      k-block 16..48 (2064.5-2064.9 / 2071.7-2072.5 / 2071.4-2072.1 per k-block) and k-block 48..end do not depend on the wave.
+   b) part 0 of stages 0-3, share landed +0.75..1.0 k-block after issue (baseline: +0.5..0.75, no later poll there)
+      waves        baseline   C0      B first + commit
+      0            0.00       0.62    0.99
+      1-2          0.27       0.75    0.70
+      3-9          0.53       0.87    0.71
+      10-21        0.77       0.98    0.91
+      stages 16-63: >= 0.99 in every wave including wave 0 (C0 and B first + commit), baseline 0.94-0.99.

@@ -1,0 +1,48 @@
+# scripts/g2s_time.cu, GPU 0 (RTX PRO 6000 Blackwell, 188 SMs), 2026-12-09. One CTA per SM, 8 warps.
+# stage = 6 cp.async x 256 threads x 16 B = 24,576 B (one k-block of the 128x256x32 tile). src = how much memory is read
+# before the same line comes back (18-111 MB stays in L2, 148 MB and up comes from DRAM).
+# Section 3 loops carry the trace (6 mbarrier arrives + 1 test per stage) and are 12-43 % slower than the section 2 loops.
+== 1. G2S alone (cycles per stage of 24,576 B; median over CTA x warp) ==
+drained                          grid=  1 src=    0 MB:   1168.0 cycles per stage (min 1168.0 max 1168.0)  -> 48.3 GB/s per SM at 2297 MHz
+pipelined                        grid=  1 src=    0 MB:    768.6 cycles per stage (min 768.6 max 768.6)  -> 73.3 GB/s per SM at 2293 MHz
+drained                          grid=188 src=   18 MB:   1490.7 cycles per stage (min 1387.8 max 1521.7)  -> 37.1 GB/s per SM at 2251 MHz
+pipelined                        grid=188 src=   18 MB:   1424.7 cycles per stage (min 1240.3 max 1432.2)  -> 39.4 GB/s per SM at 2286 MHz
+pipelined                        grid=188 src=   74 MB:   1427.0 cycles per stage (min 1247.5 max 1431.8)  -> 39.4 GB/s per SM at 2290 MHz
+pipelined                        grid=188 src=  111 MB:   1424.8 cycles per stage (min 1247.3 max 1431.7)  -> 39.5 GB/s per SM at 2287 MHz
+pipelined                        grid=188 src=  148 MB:   5393.6 cycles per stage (min 5099.3 max 5400.9)  -> 10.5 GB/s per SM at 2298 MHz
+pipelined                        grid=188 src=  222 MB:   6929.8 cycles per stage (min 6168.1 max 6946.9)  -> 8.1 GB/s per SM at 2296 MHz
+pipelined                        grid=188 src=  296 MB:   6860.4 cycles per stage (min 6123.4 max 6868.6)  -> 8.2 GB/s per SM at 2299 MHz
+pipelined                        grid=188 src= 1183 MB:   6891.2 cycles per stage (min 6149.9 max 6901.7)  -> 8.2 GB/s per SM at 2298 MHz
+pipelined, issue/wait split      grid=188 src=   18 MB:   527.9 cycles per stage in the 6 cp.async + commit,   712.3 in the wait
+== 2. GEMM-like stage (issue, commit, wait_group 2, sync, 64 mma) with and without G2S ==
+64 mma                           grid=188 src=       -:   2049.0 cycles per stage (min 2048.7 max 2049.2)
+64 mma + 100-cycle idle          grid=188 src=       -:   2252.1 cycles per stage (min 2252.1 max 2252.1)
+64 mma + 200-cycle idle          grid=188 src=       -:   2333.1 cycles per stage (min 2333.1 max 2333.1)
+64 mma + 400-cycle idle          grid=188 src=       -:   2549.1 cycles per stage (min 2549.1 max 2549.1)
+64 mma + G2S                     grid=188 src=   18 MB:   2329.2 cycles per stage (min 2324.6 max 2330.6)
+64 mma + G2S, split              grid=188 src=   18 MB:   145.3 cycles per stage in the 6 cp.async + commit,     5.0 in the wait
+64 mma + G2S                     grid=188 src= 1183 MB:   6848.5 cycles per stage (min 6112.4 max 6858.7)
+64 mma + 16 ld                   grid=188 src=       -:   2070.1 cycles per stage (min 2069.9 max 2070.1)
+64 mma + 16 ld + 100-cycle idle  grid=188 src=       -:   2068.1 cycles per stage (min 2068.0 max 2068.1)
+64 mma + 16 ld + 200-cycle idle  grid=188 src=       -:   2071.1 cycles per stage (min 2071.0 max 2071.1)
+64 mma + 16 ld + 400-cycle idle  grid=188 src=       -:   2068.2 cycles per stage (min 2068.1 max 2068.2)
+64 mma + 16 ld + 800-cycle idle  grid=188 src=       -:   2441.2 cycles per stage (min 2441.1 max 2441.2)
+64 mma + 16 ld + 1600-cycle idle grid=188 src=       -:   3246.2 cycles per stage (min 3246.1 max 3246.2)
+  (idle really spent, 400)       grid=188 src=       -:   458.0 cycles per stage in the 6 cp.async + commit,     0.0 in the wait
+64 mma + 16 ld + G2S             grid=188 src=   18 MB:   2118.0 cycles per stage (min 2116.6 max 2121.4)
+64 mma + 16 ld + G2S, split      grid=188 src=   18 MB:   168.1 cycles per stage in the 6 cp.async + commit,    13.0 in the wait
+64 mma + 16 ld + G2S             grid=188 src= 1183 MB:   6848.3 cycles per stage (min 6107.8 max 6860.9)
+64 mma + 16 ld + G2S, split      grid=188 src= 1183 MB:   672.5 cycles per stage in the 6 cp.async + commit,  3637.7 in the wait
+== 3. landing profile (one barrier test per stage; the traced loop is the one timed here) ==
+alone, drained                   grid=  1 src=    0 MB:   1451.4 cycles per stage (min 1451.4 max 1451.4)  -> 38.7 GB/s per SM at 2283 MHz
+    landed % by 1/8 stage after issue:   -   -   -  35  54  76  99 100 100
+    50 % landed after 0.53 stage (775 cycles), 90 % after 0.76 (1106), 99 % after 0.81 (1176)
+alone, drained                   grid=188 src=   18 MB:   1639.4 cycles per stage (min 1599.1 max 1658.4)  -> 33.8 GB/s per SM at 2256 MHz
+    landed % by 1/8 stage after issue:   -   -  20  26  56  82 100 100 100 100
+    50 % landed after 0.54 stage (881 cycles), 90 % after 0.74 (1221), 99 % after 0.81 (1323)
+under MMA                        grid=188 src=   18 MB:   2598.3 cycles per stage (min 2597.6 max 2599.3)
+    landed % by 1/8 stage after issue:   -   -  37  97  99  98 100 100 100 100 100 100 100 100 100 100 100 100
+    50 % landed after 0.34 stage (882 cycles), 90 % after 0.42 (1100), 99 % after 0.55 (1439)
+under S2R + MMA                  grid=188 src=   18 MB:   3036.5 cycles per stage (min 3018.5 max 3056.7)
+    landed % by 1/8 stage after issue:   -  37  58  97 100 100 100 100   - 100 100 100 100 100 100 100 100
+    50 % landed after 0.26 stage (799 cycles), 90 % after 0.41 (1260), 99 % after 0.52 (1582)

@@ -1,0 +1,803 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>10. 원자료 · throttle_gemm 실험 보고서</title><style>
+:root{--bg:#fbfbfa;--fg:#1c1c1c;--mut:#666;--line:#d9d9d6;--head:#efefec;--acc:#1f5fbf;--navbg:#f3f3f0;--warn:#fff6dc;--code:#f0f0ed}
+@media (prefers-color-scheme:dark){:root{--bg:#17181a;--fg:#e6e6e3;--mut:#9a9a96;--line:#3a3b3e;--head:#24262a;--acc:#7fb0ff;--navbg:#1e2023;--warn:#3a3214;--code:#24262a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,"Segoe UI","Noto Sans KR","Malgun Gothic",sans-serif}
+.wrap{display:flex;min-height:100vh}nav{width:250px;flex:none;background:var(--navbg);border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+nav h1{font-size:15px;margin:0 0 4px}nav p{font-size:12px;color:var(--mut);margin:0 0 14px}
+nav a{display:block;padding:6px 10px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px}nav a:hover{background:var(--head)}nav a.cur{background:var(--acc);color:#fff}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1.t{font-size:24px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:5px;border-bottom:1px solid var(--line)}h3{font-size:16px;margin:24px 0 8px}
+p.lead{font-size:16px;margin:8px 0 18px}.mut{color:var(--mut);font-size:13px}
+.tw{overflow-x:auto;margin:10px 0 16px}table{border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:5px 10px;text-align:right;white-space:nowrap}th{background:var(--head);font-weight:600;text-align:center}
+td:first-child,th:first-child{text-align:left}td.l{text-align:left;white-space:normal}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:13px}pre{background:var(--code);padding:12px;border-radius:6px;overflow-x:auto;font-size:12px;line-height:1.45}
+.note{background:var(--warn);border-left:4px solid #d9a400;padding:10px 14px;margin:14px 0;border-radius:4px}
+.box{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:14px 0}
+details{border:1px solid var(--line);border-radius:6px;margin:8px 0;padding:6px 12px}summary{cursor:pointer;font-weight:600}
+.pn{display:flex;justify-content:space-between;margin-top:40px;border-top:1px solid var(--line);padding-top:14px}.pn a{color:var(--acc);text-decoration:none}
+ul{padding-left:22px}li{margin:3px 0}
+@media (max-width:820px){.wrap{display:block}nav{width:auto;height:auto;position:static}main{padding:18px}}
+</style></head><body><div class="wrap"><nav><h1>throttle_gemm 실험 보고서</h1>
+<p>2026-12-09 · RTX PRO 6000 Blackwell Server Edition, GPU 0</p><a href="index.html">개요와 결론</a><a href="setup.html">1. 커널과 실험 도구</a><a href="cycles.html">2. cycle 수와 시간 축</a><a href="landing.html">2-1. 설정별 load 도착 분포</a><a href="reuse_evict.html">3. 재사용 횟수와 L2 우선순위</a><a href="order_commit.html">4. load 순서와 stage commit</a><a href="clock_lock.html">5. 클럭 고정 실험</a><a href="upgate_loss.html">6. up+gate 손실 분석</a><a href="wave_cause.html">7. 초반 wave 지연의 원인</a><a href="power.html">8. 전력 spike 관점</a><a href="scope_plan.html">9. 오실로스코프 실험 계획</a><a href="raw.html" class=cur>10. 원자료</a></nav><main><h1 class="t">10. 원자료</h1><p class="lead">이 보고서의 수치가 나온 결과 파일 전문입니다. 제목을 누르면 열립니다. 파일은 <code>results/</code>에 있습니다.</p><details><summary>clock_lock_2000_2026-12-09.txt — 클럭 2000 MHz 고정: cycle 수, TFLOPS, 착지 분포</summary><pre>All experiments repeated with the GPU clock locked: nvidia-smi -i 0 -lgc 2000,2000 (reads 1995 MHz under load, 459 W,
+no power cap; unlocked: 2250-2290 MHz at the 600 W cap, 2430 MHz idle). GPU 0, 2026-12-09. Binary: build_n0/n0_bench.
+2000 MHz is my choice of &quot;base clock&quot; (below the lowest clock seen in the unlocked transients, 2032 MHz). Undo: nvidia-smi -i 0 -rgc
+
+1) Cycle counts (clock64 ticks), locked vs unlocked
+   item                                              unlocked      locked     note
+   mma.sync per warp, 8 warps                        32.0          32.0       (mma_time)
+   MMA step (32 mma)                                 1024.7        1024.7
+   S2R step (8 ldmatrix.x4)                          256.6         256.6
+   S2R then MMA / interleaved, one step              1046.2/1034.1 1046.2/1034.1
+   stage: 2x interleaved + sync                      2068.8        2068.8
+   G2S stage alone, 1 SM, drained / pipelined        1168.0/768.6  1165.7/768.9
+   G2S stage alone, 188 SMs, L2 source (18-111 MB)   1425-1427     1393-1397   39.4 -&gt; 35.0 GB/s per SM
+   G2S stage alone, 188 SMs, DRAM source (&gt;=222 MB)  6860-6930     5965-6015   8.2 -&gt; 8.2 GB/s per SM
+   64 mma + 16 ld + G2S (L2 source)                  2118.0        2117.8
+   64 mma + 16 ld + G2S (DRAM source)                6848.3        5995.8
+   k-block in the GEMM, baseline (median, 4 ops)     2064.5        2064.5
+   k-block in the GEMM, C0                           2071.8-2072.1 2072.2-2072.6
+   k-block in the GEMM, B B A + stage commit         2072.0        2071.6-2071.8
+   -&gt; compute, S2R and L2-source G2S take the same number of cycles (they scale with the clock);
+      only DRAM-source loads get cheaper in cycles (-13 %, same GB/s).
+
+2) GEMM TFLOPS, median of 5 interleaved runs, percent vs baseline, +- half range
+                       baseline                   C0            C0+Cfirst                  BBA           BBA+commit       BBA+Apf+Cfirst         Blast+Cfirst        Afirst+Cfirst
+   oproj    307.7 +0.00% ±0.1  307.7 +0.00% ±0.1  307.7 +0.00% ±0.0  307.7 +0.00% ±0.1  307.7 +0.00% ±0.1  302.3 -1.75% ±0.1  307.5 -0.06% ±0.6  307.7 +0.00% ±0.1
+   down     334.0 +0.00% ±0.0  334.5 +0.15% ±0.2  334.4 +0.12% ±0.2  335.0 +0.30% ±0.2  334.8 +0.24% ±0.0  329.9 -1.23% ±0.0  333.5 -0.15% ±0.2  333.9 -0.03% ±0.1
+   upgate   348.7 +0.00% ±0.0  344.9 -1.09% ±0.4  344.7 -1.15% ±0.5  345.1 -1.03% ±0.3  345.7 -0.86% ±0.9  340.1 -2.47% ±0.5  343.3 -1.55% ±0.4  339.6 -2.61% ±0.2
+   lmhead   357.2 +0.00% ±0.0  357.5 +0.08% ±0.0  357.3 +0.03% ±0.0  358.2 +0.28% ±0.0  357.8 +0.17% ±0.0  352.9 -1.20% ±0.1  356.4 -0.22% ±0.0  343.0 -3.98% ±0.1
+
+2b) Same settings before the lock (unlocked, 2250-2290 MHz under the 600 W cap), TFLOPS and percent vs the baseline of
+    the same run. Sources: bfirst_aprefetch, stage_commit, evict_ab (2026-12-09). &quot;-&quot; = not measured or the runs sat in
+    two clock states and could not be separated (O-proj 345 / 365, down 369 / 393).
+                      oproj            down             upgate           lmhead
+   baseline           345.7            368.9            414.3            399.6
+   C0                 345.8 (+0.0%)    368.8 (-0.0%)    407.4 (-1.65%)   398.4 (-0.30%)
+   C0+Cfirst          -                -                408.1 (-1.48%)   398.4 (-0.30%)
+   BBA                345.8 (+0.0%)    369.4 (+0.1%)    406.4 (-1.6%)    395.7 (-0.2%)
+   BBA+commit         -                -                407.9 (-1.41%)   395.4 (-0.40%)
+   BBA+Apf+Cfirst     -                -                399.2 (-3.48%)   386.3 (-2.55%)
+   BBA+Apf (no C)     341.3 (-1.3%)    362.6 (-1.7%)    399.6 (-3.2%)    386.6 (-2.5%)
+   Blast+Cfirst       -                -                405.1 (-2.21%)   396.6 (-0.74%)
+   Afirst+Cfirst      -                -                395.3 (-4.59%)   369.2 (-7.60%)
+   (unlocked baselines differ by run: upgate 413.0-414.3, lmhead 396.4-399.6; the percent is against the same run)
+
+3) Landing-time distribution per part (3 trace runs averaged; baseline = one part, all 6 cp.async at the stage boundary)
+=== M,N,K = 8192,2048,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.14  0.27  0.27  0.80  0.90  0.96  0.99  1.00  1.00 | +0.59  +0.78  +1.09 |  1.46 %
+C0  (3 runs, trace-build k-block 2196 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.83  0.89  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.00 %
+  1     0.45     1.55   |  0.48  0.91  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.21  0.67  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.44 |  0.00 %
+BBA+stage-commit  (3 runs, trace-build k-block 2117 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.03  0.73  0.73  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.23  0.80  0.97  0.99  0.99  1.00  1.00  1.00  1.00  1.00 | +0.20  +0.39  +0.45 |  0.00 %
+  2     0.75     1.25   |  0.12  0.40  0.98  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.29  +0.35  +0.41 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.35  0.94  1.00  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.53 |  0.00 %
+  1     0.39     1.61   |  0.04  0.70  0.97  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.33  +0.46 |  0.00 %
+  2     0.70     1.30   |  0.02  0.57  0.87  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.52 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2081 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.50  0.61  1.00  1.00  1.00  1.00  1.00  1.00 | +0.41  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.48  0.80  1.00  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.32 |  0.00 %
+  2     0.74     1.26   |  0.04  0.27  0.86  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.48 |  0.00 %
+=== M,N,K = 8192,2048,8192
+baseline  (3 runs, trace-build k-block 2017 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.06  0.12  0.12  0.71  0.82  0.91  0.96  1.00  1.00 | +0.59  +0.91  +1.09 |  3.77 %
+C0  (3 runs, trace-build k-block 2204 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.55  0.70  0.90  0.97  1.00  1.00  1.00  1.00 | +0.34  +0.66  +0.84 |  0.09 %
+  1     0.44     1.56   |  0.33  0.70  0.90  0.97  0.98  0.99  1.00  1.00  1.00  1.00 | +0.21  +0.40  +0.84 |  0.00 %
+  2     0.71     1.29   |  0.16  0.54  0.95  0.97  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.00 %
+BBA+stage-commit  (3 runs, trace-build k-block 2113 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.02  0.57  0.58  0.95  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.72 |  0.00 %
+  1     0.46     1.54   |  0.13  0.69  0.93  0.97  0.98  0.99  1.00  1.00  1.00  1.00 | +0.20  +0.38  +0.76 |  0.00 %
+  2     0.75     1.25   |  0.06  0.22  0.94  0.96  0.99  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.35  +0.72 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.10  0.27  0.77  0.96  0.99  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.78 |  0.15 %
+  1     0.39     1.61   |  0.02  0.62  0.89  0.96  0.98  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.71 |  0.00 %
+  2     0.70     1.30   |  0.02  0.40  0.78  0.96  0.99  0.99  1.00  1.00  1.00  1.00 | +0.39  +0.39  +0.71 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2081 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.32  0.44  0.84  0.96  0.99  1.00  1.00  1.00 | +0.53  +0.66  +0.91 |  0.09 %
+  1     0.46     1.54   |  0.39  0.68  0.97  0.99  0.99  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.44 |  0.00 %
+  2     0.74     1.26   |  0.04  0.22  0.86  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.54 |  0.00 %
+=== M,N,K = 8192,16384,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.12  0.23  0.23  0.79  0.90  0.94  0.98  1.00  1.00 | +0.59  +0.78  +1.16 |  2.37 %
+C0  (3 runs, trace-build k-block 2206 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.79  0.85  0.99  0.99  0.99  0.99  1.00  1.00 | +0.34  +0.53  +0.84 |  0.52 %
+  1     0.44     1.56   |  0.36  0.71  0.89  0.96  0.98  0.99  1.00  1.00  1.00  1.00 | +0.15  +0.40  +0.77 |  0.03 %
+  2     0.72     1.28   |  0.16  0.52  0.95  0.97  0.99  0.99  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.09 %
+BBA+stage-commit  (3 runs, trace-build k-block 2118 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.02  0.46  0.53  0.81  0.95  0.97  0.99  1.00  1.00 | +0.53  +0.66  +1.09 |  0.00 %
+  1     0.46     1.54   |  0.12  0.59  0.79  0.93  0.98  0.99  0.99  1.00  1.00  1.00 | +0.26  +0.51  +0.76 |  0.04 %
+  2     0.75     1.25   |  0.09  0.28  0.96  0.98  0.99  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.35  +0.60 |  0.13 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2204 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.34  0.93  0.99  0.99  0.99  0.99  1.00  1.00 | +0.47  +0.53  +0.53 |  0.69 %
+  1     0.39     1.61   |  0.02  0.58  0.83  0.93  0.96  0.97  0.99  1.00  1.00  1.00 | +0.27  +0.52  +0.83 |  0.07 %
+  2     0.70     1.30   |  0.01  0.36  0.78  0.95  0.98  0.99  0.99  0.99  1.00  1.00 | +0.39  +0.39  +0.77 |  0.21 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2044 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.26  0.38  0.83  0.85  0.90  0.93  0.98  0.99 | +0.59  +0.91  +1.47 |  7.27 %
+  1     0.47     1.53   |  0.49  0.55  0.77  0.83  0.88  0.95  0.95  0.98  0.98  0.99 | +0.19  +0.75  +1.75 |  1.01 %
+  2     0.82     1.18   |  0.12  0.54  0.86  0.92  0.95  0.97  0.97  0.97  0.98  0.98 | +0.27  +0.40  +1.59 |  2.12 %
+=== M,N,K = 8192,128256,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.14  0.27  0.27  0.86  0.96  0.98  0.99  1.00  1.00 | +0.59  +0.66  +1.03 |  0.78 %
+C0  (3 runs, trace-build k-block 2198 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.80  0.87  0.99  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.06 %
+  1     0.45     1.55   |  0.43  0.83  0.95  0.98  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.00 %
+  2     0.72     1.28   |  0.20  0.62  0.97  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.56 |  0.01 %
+BBA+stage-commit  (3 runs, trace-build k-block 2120 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.03  0.67  0.67  0.95  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.78 |  0.00 %
+  1     0.46     1.54   |  0.21  0.76  0.93  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.20  +0.39  +0.64 |  0.00 %
+  2     0.74     1.26   |  0.12  0.36  0.98  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.29  +0.35  +0.47 |  0.01 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.34  0.92  0.99  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.66 |  0.05 %
+  1     0.39     1.61   |  0.04  0.66  0.91  0.97  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.71 |  0.01 %
+  2     0.70     1.30   |  0.02  0.50  0.81  0.95  0.99  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.58 |  0.02 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2019 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.25  0.35  0.84  0.85  0.89  0.93  0.97  0.99 | +0.59  +0.91  +1.53 |  7.26 %
+  1     0.48     1.52   |  0.52  0.53  0.78  0.83  0.87  0.93  0.94  0.97  0.97  0.99 | +0.12  +0.74  +1.80 |  1.42 %
+  2     0.84     1.16   |  0.13  0.70  0.87  0.91  0.95  0.96  0.96  0.96  0.97  0.98 | +0.26  +0.44  +nan |  2.59 %
+</pre></details><details><summary>clock_lock_1850_2026-12-09.txt — 클럭 1850 MHz 고정과 고정 유지 여부</summary><pre>Clock lock check and rerun at 1850 MHz, GPU 0 (RTX PRO 6000 Blackwell Server Edition), 2026-12-09
+Spec: the public GPU databases list base 1590 MHz / boost 2617 MHz for the RTX PRO 6000 Blackwell (workstation card);
+no official Server Edition clock was found. This card reports max 2430 MHz.
+
+0) Is the locked clock really held? clock64 ticks against %globaltimer on a monitor SM during an up+gate C0 launch
+   (--freq-trace 10, 12 us windows). MHz, mean over 10 launches, time relative to kernel start:
+   lock    idle before   0-10us  10-20   20-40   40-80   80-160  160-400  400-1500   lowest window
+   2000    2002.5        1963    1971    1901    1830    1961    2000     2002       1786     (no idle gap: 1784 at 40-80, lowest 1738)
+   1850    1852.5        1808    1817    1767    1703    1845    1852     1852       1580     (no idle gap: 1739 at 40-80, lowest 1699)
+   1590    1589.9        1561    1567    1544    1528    1587    1590     1590       1497     (no idle gap: 1550 at 40-80, lowest 1527)
+   -&gt; the lock holds from 160 us after kernel start; the first 160 us (about the first two waves of up+gate) run
+      up to 9 % (2000), 8 % (1850), 4 % (1590) below it. nvidia-smi under load: 1995 / 1845 / 1582 MHz, 459 / 382 / 284 W.
+
+1) Cycle counts at 1850 (2000 lock in brackets)
+   mma per warp 32.0 (32.0); MMA step 1024.7; S2R step 256.6; S2R then MMA / interleaved 1046.2 / 1034.1 (same)
+   G2S stage, 1 SM drained / pipelined 1162.3 / 768.8 (1165.7 / 768.9)
+   G2S stage, 188 SMs, L2 source 1388-1390 (1393-1397), 32.5 GB/s per SM (35.0)
+   G2S stage, 188 SMs, DRAM source 5518-5560 (5965-6015), 8.2 GB/s per SM (8.2)
+   k-block in the GEMM (4 ops): baseline 2064.5, C0 2072.2-2072.5, B first + commit 2071.7 (same as 2000)
+
+2) TFLOPS at 1850, median of 5 interleaved runs, percent vs baseline, +- half range
+   columns: baseline | C0 | C0+Cfirst | BBA | BBA+commit | BBA+Apf+Cfirst | Blast+Cfirst | Afirst+Cfirst
+   oproj  284.6 +0.00% ±1.1 | 284.7 +0.04% ±1.1 | 284.7 +0.04% ±1.1 | 286.8 +0.77% ±0.1 | 286.7 +0.74% ±1.2 | 282.0 -0.91% ±0.1 | 284.4 -0.07% ±0.0 | 284.4 -0.07% ±0.6
+   down   309.4 +0.00% ±0.6 | 310.1 +0.23% ±0.0 | 310.2 +0.26% ±0.7 | 310.9 +0.48% ±0.7 | 310.1 +0.23% ±0.5 | 305.9 -1.13% ±0.5 | 309.4 +0.00% ±0.0 | 309.3 -0.03% ±0.0
+   upgate 322.7 +0.00% ±0.2 | 321.4 -0.40% ±0.2 | 321.0 -0.53% ±0.2 | 321.3 -0.43% ±0.2 | 321.6 -0.34% ±0.1 | 317.0 -1.77% ±0.1 | 320.4 -0.71% ±0.3 | 318.1 -1.43% ±0.2
+   lmhead 329.4 +0.00% ±0.1 | 329.8 +0.12% ±0.0 | 329.7 +0.09% ±0.0 | 330.6 +0.36% ±0.0 | 330.2 +0.24% ±0.0 | 325.7 -1.12% ±0.0 | 328.9 -0.15% ±0.0 | 326.2 -0.97% ±0.2
+
+3) Landing-time distribution per part at 1850 (3 trace runs averaged)
+=== M,N,K = 8192,2048,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.15  0.29  0.29  0.81  0.90  0.96  0.99  1.00  1.00 | +0.59  +0.78  +1.09 |  1.41 %
+C0  (3 runs, trace-build k-block 2197 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.05  0.83  0.89  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.01 %
+  1     0.45     1.55   |  0.46  0.90  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.21  0.66  0.98  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.31  +0.44 |  0.00 %
+BBA+commit  (3 runs, trace-build k-block 2119 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.03  0.74  0.74  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.24  0.80  0.97  0.99  0.99  1.00  1.00  1.00  1.00  1.00 | +0.20  +0.39  +0.45 |  0.00 %
+  2     0.75     1.25   |  0.13  0.41  0.98  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.29  +0.35  +0.41 |  0.00 %
+Blast+Cfirst  (3 runs, trace-build k-block 2203 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.20  0.36  0.94  1.00  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.53 |  0.00 %
+  1     0.39     1.61   |  0.05  0.71  0.98  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.33  +0.46 |  0.00 %
+  2     0.70     1.30   |  0.02  0.59  0.87  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.52 |  0.00 %
+Afirst+Cfirst  (3 runs, trace-build k-block 2080 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.52  0.62  1.00  1.00  1.00  1.00  1.00  1.00 | +0.41  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.48  0.80  1.00  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.32 |  0.00 %
+  2     0.74     1.26   |  0.04  0.28  0.86  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.48 |  0.00 %
+=== M,N,K = 8192,2048,8192
+baseline  (3 runs, trace-build k-block 2017 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.06  0.12  0.12  0.71  0.84  0.92  0.97  1.00  1.00 | +0.59  +0.91  +1.09 |  3.18 %
+C0  (3 runs, trace-build k-block 2201 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.57  0.73  0.93  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.66  +0.78 |  0.04 %
+  1     0.44     1.56   |  0.33  0.77  0.94  0.98  0.99  0.99  1.00  1.00  1.00  1.00 | +0.21  +0.34  +0.77 |  0.00 %
+  2     0.72     1.28   |  0.17  0.57  0.95  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.57 |  0.00 %
+BBA+commit  (3 runs, trace-build k-block 2112 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.02  0.57  0.57  0.96  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.72 |  0.00 %
+  1     0.46     1.54   |  0.16  0.70  0.93  0.97  0.98  0.99  0.99  1.00  1.00  1.00 | +0.20  +0.38  +0.95 |  0.00 %
+  2     0.75     1.25   |  0.07  0.22  0.93  0.96  0.98  0.99  1.00  1.00  1.00  1.00 | +0.35  +0.35  +0.78 |  0.00 %
+Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.11  0.29  0.78  0.97  0.99  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.66 |  0.00 %
+  1     0.39     1.61   |  0.02  0.62  0.90  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.52 |  0.00 %
+  2     0.70     1.30   |  0.02  0.45  0.81  0.96  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.65 |  0.00 %
+Afirst+Cfirst  (3 runs, trace-build k-block 2081 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.32  0.45  0.84  0.99  1.00  1.00  1.00  1.00 | +0.53  +0.66  +0.78 |  0.01 %
+  1     0.46     1.54   |  0.38  0.70  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.44 |  0.00 %
+  2     0.74     1.26   |  0.04  0.25  0.86  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.48 |  0.00 %
+=== M,N,K = 8192,16384,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.13  0.26  0.26  0.82  0.93  0.97  0.99  1.00  1.00 | +0.59  +0.72  +1.09 |  1.34 %
+C0  (3 runs, trace-build k-block 2200 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.81  0.87  0.99  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.04 %
+  1     0.45     1.55   |  0.40  0.79  0.94  0.98  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.00 %
+  2     0.72     1.28   |  0.18  0.59  0.98  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.38 |  0.01 %
+BBA+commit  (3 runs, trace-build k-block 2119 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.03  0.57  0.61  0.90  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.66  +0.78 |  0.00 %
+  1     0.46     1.54   |  0.15  0.68  0.88  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.20  +0.45  +0.64 |  0.00 %
+  2     0.75     1.25   |  0.11  0.34  0.98  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.29  +0.35  +0.47 |  0.01 %
+Blast+Cfirst  (3 runs, trace-build k-block 2204 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.35  0.93  0.99  0.99  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.53 |  0.22 %
+  1     0.39     1.61   |  0.02  0.62  0.88  0.96  0.98  0.98  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.83 |  0.02 %
+  2     0.70     1.30   |  0.01  0.43  0.78  0.96  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.39  +0.64 |  0.09 %
+Afirst+Cfirst  (3 runs, trace-build k-block 2063 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.31  0.43  0.85  0.89  0.95  0.96  0.99  1.00 | +0.53  +0.84  +1.22 |  3.70 %
+  1     0.47     1.53   |  0.44  0.60  0.85  0.92  0.92  0.98  0.98  0.99  0.99  1.00 | +0.19  +0.44  +1.00 |  0.24 %
+  2     0.77     1.23   |  0.02  0.22  0.81  0.96  0.96  0.99  0.99  0.99  0.99  1.00 | +0.32  +0.45  +1.13 |  0.62 %
+=== M,N,K = 8192,128256,2048
+baseline  (3 runs, trace-build k-block 2015 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.14  0.28  0.28  0.87  0.97  0.99  1.00  1.00  1.00 | +0.59  +0.66  +0.91 |  0.49 %
+C0  (3 runs, trace-build k-block 2197 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.80  0.87  0.99  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.01 %
+  1     0.45     1.55   |  0.44  0.85  0.96  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.65 |  0.00 %
+  2     0.72     1.28   |  0.20  0.63  0.97  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.56 |  0.00 %
+BBA+commit  (3 runs, trace-build k-block 2121 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     2.00   |  0.00  0.03  0.69  0.69  0.97  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.59  +0.72 |  0.00 %
+  1     0.46     1.54   |  0.22  0.77  0.94  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.20  +0.39  +0.64 |  0.00 %
+  2     0.74     1.26   |  0.12  0.37  0.99  0.99  1.00  1.00  1.00  1.00  1.00  1.00 | +0.29  +0.35  +0.47 |  0.00 %
+Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.34  0.92  0.99  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.66 |  0.02 %
+  1     0.39     1.61   |  0.04  0.67  0.92  0.98  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.58 |  0.00 %
+  2     0.70     1.30   |  0.02  0.51  0.84  0.95  0.99  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.58 |  0.01 %
+Afirst+Cfirst  (3 runs, trace-build k-block 2036 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.23  0.34  0.79  0.82  0.92  0.94  0.99  1.00 | +0.59  +0.91  +1.28 |  5.85 %
+  1     0.48     1.52   |  0.50  0.54  0.80  0.86  0.92  0.96  0.97  0.99  0.99  1.00 | +0.18  +0.61  +1.18 |  0.32 %
+  2     0.79     1.21   |  0.04  0.29  0.80  0.93  0.95  0.97  0.98  0.98  0.99  1.00 | +0.31  +0.43  +1.12 |  0.85 %
+</pre></details><details><summary>upgate_loss_split_2026-12-09.txt — up+gate 손실 분해와 wave별 분석</summary><pre>Where the up+gate loss of C0 comes from, and why B-first + stage commit loses less. GPU 0 locked at 2000 MHz, 2026-12-09
+M,N,K = 8192,16384,2048 (4096 CTAs, 64 k-blocks per CTA), build_n0/n0_bench.
+
+1) TFLOPS, 12 interleaved runs, with loads and with --no-load (main loop issues no cp.async, prologue still loads)
+   setting                      with loads: median, sd, vs baseline     --no-load: median, vs baseline --no-load
+   baseline 0                   348.70  0.03                            348.25
+   C0 82003                     345.10  0.34  -1.03 %                   346.50  -0.50 %
+   C0 + C first                 344.85  0.39  -1.10 %                   351.90  +1.05 %
+   B first 10082003             345.60  0.36  -0.89 %                   346.85  -0.40 %
+   B first + commit 50082003    346.00  0.23  -0.77 %                   346.85  -0.40 %
+   C0 -&gt; B first + commit: +0.91 TFLOPS (means), standard error 0.12.
+
+2) Time of one CTA in clock64 ticks, 3 trace runs x 4096 CTAs, mean (median) [p90, p99]
+   segment               baseline 1000000                 C0 1082003                        B first + commit 51082003
+   start .. k-block 16   38745 (38405) [40829, 42594]     39483 (39186) [42111, 43553]      39350 (39299) [41223, 42582]
+   k-block 16 .. 48      66068 = 2064.6 per k-block       66311 = 2072.2 per k-block        66298 = 2071.8 per k-block
+   k-block 48 .. end     30840 (30705)                    31262 (31134)                     31266 (31214)
+   total                 135652                           137055 (+1404, +1.03 %)           136913 (+1261, +0.93 %)
+   difference to baseline: start +738 / +605, middle +243 / +230, end +423 / +426
+   --no-load: middle +222 / +206, end +431 / +475 (same as with loads); start medians equal (38445 / 38420 / 38489)
+
+3) Landing by stage index inside the CTA (scripts in the session scratchpad, landing traces of clock_lock_2000):
+   stages 16-63 have landed &gt;= 99.4 % at +0.75..1.0 k-block after issue in C0 and in B first + commit;
+   stages 0-7 are clearly later in every setting including the baseline (e.g. C0 part 0, stages 2-3: 75 % landed
+   at +1.0..1.5). These early-stage numbers are coarse: one poll per k-block and a time base bent by the stalls.
+
+4) Split by wave (wave = CTA index / 188; a globaltimer trace confirms that index order = start order, 100 %).
+   CTA start spread inside a wave (p5-p95): wave 0 0.1 us, wave 1 1.5 us, wave 5 6.9 us, wave 10 20.9 us, wave 20 35.9 us.
+   a) start .. k-block 16, mean ticks (3 traces)     baseline    C0       B first + commit
+      wave 0                                         39329       39837    39964
+      wave 1                                         41325       41565    41798
+      wave 2                                         41408       41965    41310
+      waves 3-4                                      39758       41053    39625
+      waves 5-9                                      38547       39988    39065
+      waves 10-14                                    38242       39025    38927
+      waves 15-19                                    38130       38370    39161
+      waves 20-21                                    38029       37951    38736
+      k-block 16..48 (2064.5-2064.9 / 2071.7-2072.5 / 2071.4-2072.1 per k-block) and k-block 48..end do not depend on the wave.
+   b) part 0 of stages 0-3, share landed +0.75..1.0 k-block after issue (baseline: +0.5..0.75, no later poll there)
+      waves        baseline   C0      B first + commit
+      0            0.00       0.62    0.99
+      1-2          0.27       0.75    0.70
+      3-9          0.53       0.87    0.71
+      10-21        0.77       0.98    0.91
+      stages 16-63: &gt;= 0.99 in every wave including wave 0 (C0 and B first + commit), baseline 0.94-0.99.
+</pre></details><details><summary>wave_slowdown_cause_2026-12-09.txt — 초반 wave 지연의 원인 분리</summary><pre>Why the first k-blocks of a CTA are slow in the early waves (up+gate 8192,16384,2048; GPU 0 locked at 2000 MHz), 2026-12-09
+build_n0/n0_bench. Two interventions:
+  --pre N        read kernels before every launch (bit field): 1 = read a 1 GiB scratch buffer (L2 then holds clean
+                 scratch data instead of what the previous launch left), 4 = read B, 2 = read A (after the flush).
+                 The event timer includes these kernels, so TFLOPS of --pre runs is not valid; CTA ticks are used.
+  phase code 5   (stagger digit 1000000 = 5) CTAs of wave 0 start after a pseudo-random delay of 0..65535 ticks
+                 (about 0..33 us); later waves inherit the scatter. Start time is taken after the delay.
+Start scatter of wave 0 (p5-p95, globaltimer): 0.1 us with --pre 0, 1 and 7, so --pre does not scatter the starts.
+
+start .. k-block 16, mean clock64 ticks per CTA (3 traces) | k-block 16..48 per k-block | k-block 48..end | whole CTA
+setting                     w0      w1      w2    w3-4    w5-9  w10-14  w15-21   mid/kb     end    total
+baseline 1000000 pre 0     39163   41653   41356   40126   38708   38231   38063   2064.6   30845   135718
+baseline         pre 1     39496   38729   38653   38514   38629   38316   38167   2064.5   30822   135336
+baseline         pre 7     38224   38749   38672   38616   39077   38298   38121   2064.6   30830   135381
+baseline         pre 5     38435   38711   38606   38486   38539   38257   38052   2064.6   30821   135211
+baseline         pre 3     38387   38765   38658   38514   38700   38241   38077   2064.6   30828   135264
+baseline         pre 6     38348   39982   38822   38386   38537   38332   38136   2064.6   30828   135316
+C0 1082003       pre 0     40221   41894   42228   40877   39982   38978   38497   2072.4   31270   137159
+C0               pre 1     40551   38915   38269   38102   38615   38607   38252   2072.2   31266   136117
+C0               pre 7     38860   38855   38093   38028   38114   38023   37857   2072.1   31257   135636
+C0               pre 5     39451   38771   38360   38082   38473   38394   37936   2072.1   31255   135866
+C0               pre 3     39126   38791   38362   38094   39292   38592   37937   2071.9   31271   136099
+C0               pre 6     39138   39922   38717   38105   38908   38434   38039   2072.0   31261   136069
+B first + commit 51082003 pre 0  39885 42100 42246 40552   39516   38547   38327   2071.8   31256   136832
+B first + commit pre 1     40158   39028   38582   38409   39134   38789   38471   2071.7   31258   136351
+B first + commit pre 7     38828   39101   38389   38338   38427   38369   38271   2071.7   31248   135946
+baseline 5000000 pre 0     38088   37950   37972   37975   37974   37972   37950   2064.5   30872   134907
+baseline 5000000 pre 7     38061   37926   37912   37942   37955   37949   37958   2064.5   30876   134895
+C0 5082003       pre 0     37334   37579   37615   37617   37622   37596   37609   2071.5   31276   135159
+C0 5082003       pre 7     37310   37579   37570   37577   37601   37594   37605   2071.4   31281   135148
+B first + commit 55082003 pre 0  37359 37705 37717 37715   37730   37723   37720   2069.9   31322   135264
+B first + commit 55082003 pre 7  37381 37687 37683 37705   37717   37721   37723   2070.0   31319   135258
+
+CTA total vs baseline of the same condition: C0 +1.06 % (pre 0), +0.19 % (pre 7), +0.19 % (phase code 5);
+B first + commit +0.82 %, +0.42 %, +0.26 %.
+
+TFLOPS without --pre, 5 runs (median): synchronous start 1000000 349.6, 1082003 344.6, 51082003 345.6;
+scattered start 5000000 347.8, 5082003 347.3, 55082003 346.9 (the delay of wave 0 is inside the timed interval).
+</pre></details><details><summary>reuse_count_2026-12-09.txt — A, B, C 재사용 횟수와 간격</summary><pre>A / B reuse counts and reuse timing, tile 128x256x32, GPU 0 (188 SMs), 2026-12-09
+Counts follow from the grid: CTA (bx, by) reads A rows [128 bx, +128) x all K and B columns [256 by, +256) x all K.
+  A tile (128 x K) is read by the N/256 CTAs of its row, B tile (256 x K) by the M/128 CTAs of its column.
+  op       M,N,K              CTAs    A tiles x MB   reads per A tile   B tiles x MB   reads per B tile   loaded / unique (A, B)
+  oproj    8192,2048,2048       512   64 x 0.5       8   (reuse 7)       8 x 1.0       64 (reuse 63)      256 / 32 MB,    512 / 8 MB
+  down     8192,2048,8192       512   64 x 2.0       8   (reuse 7)       8 x 4.0       64 (reuse 63)      1024 / 128 MB,  2048 / 32 MB
+  upgate   8192,16384,2048     4096   64 x 0.5       64  (reuse 63)     64 x 1.0       64 (reuse 63)      2048 / 32 MB,   4096 / 64 MB
+  lmhead   8192,128256,2048   32064   64 x 0.5       501 (reuse 500)   501 x 1.0       64 (reuse 63)      16032 / 32 MB,  32064 / 501 MB
+Timing below: n0_bench --stagger 4082003 (C0 path, CTA start / end in %globaltimer), scripts/reuse_count.py.
+&quot;gap&quot; = time between consecutive CTAs that read the same tile; the same k-block chunk is re-read with that gap.
+
+M,N,K = 8192,2048,2048: grid 64 x 8 = 512 CTAs, 64 k-blocks per CTA, k-block 950 ns, CTA main loop 65.0 k-blocks, kernel 201 k-blocks
+  first wave: 188 CTAs start within 0.13 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 3
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 8 times (reused 7 times); bytes loaded 256 MB = 8 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.74, p90 67.67, max 68.5 | re-reads less than 1 k-block behind the previous reader: 61.4 % | re-reads while an earlier reader is still running: 71.4 %
+     readers of one tile come in 3 separate time groups (median; min 3, max 3); tile is in use for 201 k-blocks (median) of the kernel&#x27;s 201
+  B (weight, col strip TN x K): 8 tiles x 1.000 MB = 8.0 MB; each tile read 64 times (reused 63 times); bytes loaded 512 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.00, p90 0.03, max 67.1 | re-reads less than 1 k-block behind the previous reader: 99.6 % | re-reads while an earlier reader is still running: 99.8 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 66 k-blocks (median) of the kernel&#x27;s 201
+  between two reads of the same A chunk (median gap 0.7 k-blocks) the GPU loads about 3 MB of A+B and stores 0 MB of C
+M,N,K = 8192,2048,8192: grid 64 x 8 = 512 CTAs, 256 k-blocks per CTA, k-block 955 ns, CTA main loop 257.0 k-blocks, kernel 768 k-blocks
+  first wave: 188 CTAs start within 0.13 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 3
+  A (input,  row strip TM x K): 64 tiles x 2.000 MB = 128.0 MB; each tile read 8 times (reused 7 times); bytes loaded 1024 MB = 8 x unique
+     gap between consecutive reads of one tile, k-blocks: median 1.37, p90 259.56, max 260.2 | re-reads less than 1 k-block behind the previous reader: 37.5 % | re-reads while an earlier reader is still running: 88.6 %
+     readers of one tile come in 3 separate time groups (median; min 3, max 3); tile is in use for 766 k-blocks (median) of the kernel&#x27;s 768
+  B (weight, col strip TN x K): 8 tiles x 4.000 MB = 32.0 MB; each tile read 64 times (reused 63 times); bytes loaded 2048 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.00, p90 0.03, max 259.0 | re-reads less than 1 k-block behind the previous reader: 99.6 % | re-reads while an earlier reader is still running: 99.8 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 259 k-blocks (median) of the kernel&#x27;s 768
+  between two reads of the same A chunk (median gap 1.4 k-blocks) the GPU loads about 5 MB of A+B and stores 0 MB of C
+M,N,K = 8192,16384,2048: grid 64 x 64 = 4096 CTAs, 64 k-blocks per CTA, k-block 943 ns, CTA main loop 65.0 k-blocks, kernel 1511 k-blocks
+  first wave: 188 CTAs start within 0.14 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 30
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 64 times (reused 63 times); bytes loaded 2048 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 7.46, p90 66.39, max 70.7 | re-reads less than 1 k-block behind the previous reader: 11.0 % | re-reads while an earlier reader is still running: 89.8 %
+     readers of one tile come in 22 separate time groups (median; min 19, max 22); tile is in use for 1503 k-blocks (median) of the kernel&#x27;s 1511
+  B (weight, col strip TN x K): 64 tiles x 1.000 MB = 64.0 MB; each tile read 64 times (reused 63 times); bytes loaded 4096 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.03, p90 0.41, max 69.1 | re-reads less than 1 k-block behind the previous reader: 96.9 % | re-reads while an earlier reader is still running: 100.0 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 71 k-blocks (median) of the kernel&#x27;s 1511
+  between two reads of the same A chunk (median gap 7.5 k-blocks) the GPU loads about 30 MB of A+B and stores 1 MB of C
+M,N,K = 8192,128256,2048: grid 64 x 501 = 32064 CTAs, 64 k-blocks per CTA, k-block 923 ns, CTA main loop 65.0 k-blocks, kernel 11605 k-blocks
+  first wave: 188 CTAs start within 0.07 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 333
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 501 times (reused 500 times); bytes loaded 16032 MB = 501 x unique
+     gap between consecutive reads of one tile, k-blocks: median 22.50, p90 32.79, max 70.2 | re-reads less than 1 k-block behind the previous reader: 0.8 % | re-reads while an earlier reader is still running: 98.8 %
+     readers of one tile come in 52 separate time groups (median; min 50, max 55); tile is in use for 11592 k-blocks (median) of the kernel&#x27;s 11605
+  B (weight, col strip TN x K): 501 tiles x 1.000 MB = 501.0 MB; each tile read 64 times (reused 63 times); bytes loaded 32064 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.21, p90 0.73, max 67.9 | re-reads less than 1 k-block behind the previous reader: 95.6 % | re-reads while an earlier reader is still running: 100.0 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 87 k-blocks (median) of the kernel&#x27;s 11605
+  between two reads of the same A chunk (median gap 22.5 k-blocks) the GPU loads about 93 MB of A+B and stores 4 MB of C
+
+C (output): CTA (bx, by) stores C tile (bx, by) = 128 x 256 BF16 = 65,536 B once, in its epilogue, after its 64 (down: 256)
+k-blocks. beta = 0 (EpilogueOp::Params{1.0f, 0.0f}), so the epilogue does not read C. No other CTA touches the tile.
+  op       C tiles x KB      C total     writes per tile   reads per tile   reuse inside the kernel   C bytes per (A + B) bytes loaded
+  oproj       512 x 64        32 MB      1                 0                0                         32 / 768 MB     = 4.2 %
+  down        512 x 64        32 MB      1                 0                0                         32 / 3072 MB    = 1.0 %
+  upgate     4096 x 64       256 MB      1                 0                0                         256 / 6144 MB   = 4.2 %
+  lmhead    32064 x 64      2004 MB      1                 0                0                         2004 / 48096 MB = 4.2 %
+Per wave of 188 CTAs: 12.0 MB of C stored at the end of the wave, against 188 x 64 x 24,576 B = 282 MB of A + B loaded
+(down: 1128 MB). Reuse summary: A = N/256 - 1, B = M/128 - 1 = 63, C = 0.
+</pre></details><details><summary>c_evict_2026-12-09.txt — C store eviction hint</summary><pre>C store with an L2 eviction-priority hint (--c-evict off|first|last|normal), GPU 0, 2026-12-09
+Implementation: include/throttled/output_iterator_hint.h (st.global.L2::cache_hint.v4.b32 + createpolicy.fractional, policy fraction 1.0).
+off = stock CUTLASS store. Build: build_tl (TG_ONLY=3). --check PASS (rel err 0) for all 4 settings x {stagger 0, 82003}, up+gate.
+
+1) Does the hint act on L2 at all? (scripts/l2_evict_test.cu: warm R by reading it, write W MB, time re-reading R; ms, median of 7)
+   R = 32 MB        W=0     16      64      128     256     1024 MB      (hot 0.012, cold 0.049)
+   stock store      0.013   0.012   0.012   0.052   0.050   0.049
+   evict_first      0.012   0.012   0.013   0.024   0.024   0.026
+   evict_last       0.013   0.012   0.037   0.051   0.050   0.049
+   evict_normal     0.012   0.012   0.039   0.051   0.050   0.049
+   R = 64 MB                                                             (hot 0.021, cold 0.073-0.075)
+   stock store      0.021   0.026   0.056   0.076   0.075   0.075
+   evict_first      0.021   0.026   0.051   0.061   0.063   0.061
+   evict_last       0.021   0.021   0.061   0.080   0.079   0.078
+   evict_normal     0.021   0.027   0.068   0.079   0.079   0.074
+   -&gt; evict_first stores keep part of the resident data (32 MB: re-read 0.024 instead of 0.050 ms; 64 MB: 0.061 instead of 0.075).
+      The protection is partial. Stores of 128 MB and more flush a 32 MB region completely without the hint.
+
+2) GEMM TFLOPS, median of 5 interleaved short runs (change vs off) [min-max of the 5 runs]
+   op      stagger  off     first            last             normal
+   oproj   0        366.1   366.2 (+0.03%)   364.7 (-0.38%)   364.8 (-0.36%)
+   oproj   82003    365.8   366.1 (+0.08%)   365.7 (-0.03%)   366.3 (+0.14%)
+   down    0        391.4   391.9 (+0.13%)   376.8 (-3.73%)   374.9 (-4.22%)
+   down    82003    391.1   391.9 (+0.20%)   388.5 (-0.66%)   392.0 (+0.23%)
+   upgate  0        410.3   410.8 (+0.12%)   410.3 (+0.00%)   409.9 (-0.10%)
+   upgate  82003    404.6   405.1 (+0.12%)   405.4 (+0.20%)   404.6 (+0.00%)
+   lmhead  0        393.5   393.2 (-0.08%)   390.9 (-0.66%)   393.1 (-0.10%)
+   lmhead  82003    387.9   391.8 (+1.01%)   388.1 (+0.05%)   392.1 (+1.08%)
+   Run-to-run spread inside one setting is 5-6 % (first rounds run at a lower clock; lmhead has single runs at 213-226),
+   so differences of a few tenths of a percent are not resolved. The -4 % of down / last, normal comes from two of five rounds.
+
+3) G2S landing tail, 99 % landed after issue in k-blocks (bandwidth trace, two runs each, off / first alternating)
+   up+gate baseline (102001):  off 1.34, 1.28            first 1.34, 1.34
+   up+gate C0 (182003) p0/p1/p2: off 1.22/1.40/1.36, 1.09/1.15/1.31   first 1.09/1.15/1.37, 1.16/1.15/1.37
+   down baseline (102001):     off 1.16, 1.16            first 1.16, 1.16
+   down C0 (182003) p0/p1/p2:  off 1.28/0.96/0.75, 1.09/0.96/0.82     first 1.09/0.84/0.88, 1.09/1.03/0.88
+   -&gt; no change beyond the run-to-run variation.
+
+Conclusion: the hint works on this GPU but does not change a single GEMM. Inside one kernel C is written 4 MB per
+N-column wave (64 CTAs) while A is re-read every wave, so C does not push A out between two uses; the misses left
+are the first touch of each B strip. What the hint can protect is data another kernel reads afterwards.
+</pre></details><details><summary>bfirst_aprefetch_2026-12-09.txt — B first 순서와 A prefetch</summary><pre>B-first part order and A evict_last prefetch on top of C0 (--stagger 82003), GPU 0, 2026-12-09
+Stagger digit 10000000: 1 = parts issued B lo, B hi, A (C0: A, B lo, B hi); 2 = prefetch.global.L2::evict_last before
+every A cp.async; 3 = both.  10082003 / 20082003 / 30082003.  Build: build_tl (TG_ONLY=3). --check PASS (up+gate, down).
+
+1) Does prefetch.global.L2::evict_last protect lines in L2? (scripts/l2_prefetch_test.cu; re-read time of R in ms, median of 7)
+   R = 32 MB (hot 0.013, cold 0.033-0.051)      stores:  none    stock 64  stock 256  stock 1024  evict_first 256
+   read only                                            0.013   0.013     0.051      0.049       0.025
+   read + prefetch evict_last                           0.013   0.013     0.025      0.025       0.024
+   read + prefetch evict_normal                         0.013   0.012     0.025      0.024       0.024
+   prefetch evict_last only (cold lines)                0.025   0.034     0.035      0.033       0.035
+   R = 64 MB (hot 0.020, cold 0.059)
+   read only                                            0.020   0.052     0.060      0.059       0.058
+   read + prefetch evict_last                           0.021   0.056     0.063      0.061       0.063
+   R = 128 MB (hot 0.039, cold 0.132)
+   read only                                            0.039   0.112     0.127      0.127       0.127
+   read + prefetch evict_last                           0.039   0.116     0.133      0.132       0.133
+   -&gt; a prefetch keeps part of a 32 MB region (0.025 instead of 0.051 ms), evict_last no more than evict_normal;
+      nothing is kept of 64 MB or 128 MB. Prefetch alone does not bring cold lines in reliably.
+
+2) GEMM TFLOPS, median of 5 interleaved runs after a warm-up round (O-proj: 10 runs)
+   op       baseline   C0 82003         B first 10082003   A prefetch 20082003   both 30082003
+   oproj    345.7      345.8 (+0.0%)    345.8 (+0.0%)      341.0 (-1.4%)         341.3 (-1.3%)
+   down     368.9      368.8 (-0.0%)    369.4 (+0.1%)      361.3 (-2.1%)         362.6 (-1.7%)
+   upgate   413.0      406.1 (-1.7%)    406.4 (-1.6%)      400.4 (-3.1%)         399.6 (-3.2%)
+   lmhead   396.5      395.3 (-0.3%)    395.7 (-0.2%)      386.1 (-2.6%)         386.6 (-2.5%)
+   (percent vs baseline; spread inside a setting about +-0.3 %)
+
+3) G2S landing per part, bandwidth trace (two runs each): 99 % landed after issue, k-blocks.
+   Deadline enforced by the commit groups: part 0 1.00, part 1 1.67, part 2 1.34.
+                         part 0            part 1            part 2            landed per quarter
+   up+gate C0            A  1.16, 1.16     B  1.15, 1.15     B  1.12, 1.31     0.21 0.28 0.31 0.20
+   up+gate B first       B  1.22, 1.22     B  1.19, 1.18     A  1.08, 1.08     0.33 0.17 0.33 0.17
+   up+gate B first + pf  B  1.34, 1.28     B  1.34, 1.34     A  1.47, 1.28     0.32 0.18 0.36 0.15
+   down C0               A  1.09, 1.09     B  0.96, 0.96     B  0.75, 0.75     0.18 0.19 0.38 0.24
+   down B first          B  0.84, 0.84     B  0.87, 0.94     A  0.85, 0.85     0.26 0.24 0.37 0.14
+   down B first + pf     B  1.16, 1.16     B  1.15, 0.90     A  1.06, 0.81     0.30 0.17 0.41 0.13
+
+Result: B first costs nothing and moves the tail: down has every part inside its deadline, up+gate has A inside its
+deadline but the first B part, which now sits in the 1.00 k-block slot, is later than before (1.22 vs 1.16).
+The A prefetch costs 1.3-2.6 % and makes the tails longer.
+</pre></details><details><summary>stage_commit_2026-12-09.txt — stage commit</summary><pre>Stage commit (commit before part 0) and the combination C evict_first + A evict_last + B-then-A order, GPU 0, 2026-12-09
+Stagger digit 10000000 is a bit field on top of 82003 (C0): 1 = parts issued B, B, A (per thread: B B | B B | A A);
+2 = prefetch.global.L2::evict_last before every A cp.async; 4 = commit at the stage boundary before part 0 is issued.
+--c-evict first = C stores with L2 evict_first. Build: build_tl (TG_ONLY=3). --check PASS for every setting used below.
+
+1) Commit groups and the deadline they enforce (P(i) = stage boundary of k-block i, wait_group 1 at every P)
+   C0 / bit 4 off:  at P(i): issue part 0 of stage S, commit, wait.  group = {parts 1, 2 of the previous stage, part 0 of S}
+                    -&gt; part 0 must be complete at P(i+1): deadlines 1.00 / 1.67 / 1.34 k-block
+   bit 4 on:        at P(i): commit, issue part 0 of stage S, wait.  group = {parts 0, 1, 2 of one stage}
+                    -&gt; the whole stage must be complete at P(i+2): deadlines 2.00 / 1.67 / 1.34 k-block
+
+2) GEMM TFLOPS, median of 7 interleaved runs (percent vs baseline) [min-max]
+   run A               baseline   C0 82003         B first 10082003   A first + commit 40082003   B first + commit 50082003
+   upgate              413.8      406.4 (-1.76%)   406.2 (-1.82%)     405.1 (-2.08%)              407.9 (-1.41%)  [406.9-408.4]
+   lmhead              397.0      395.6 (-0.34%)   396.2 (-0.19%)     394.7 (-0.57%)              395.4 (-0.40%)
+   run B               baseline   C0 82003         50082003           50082003 + C first          30082003 + C first (B first, A evict_last, C evict_first)
+   upgate              413.6      405.2 (-2.03%)   407.0 (-1.60%)     407.1 (-1.57%)              399.2 (-3.48%)  [397.7-401.0]
+   lmhead              396.4      395.3 (-0.28%)   395.2 (-0.30%)     395.2 (-0.30%)              386.3 (-2.55%)  [386.0-387.1]
+   O-proj and down ran in two clock states in these runs (O-proj about 345 or 365, down about 369 or 393 TFLOPS,
+   in every setting), so their medians do not separate the settings and are left out.
+
+3) k-block period from the phase trace, up+gate, cycles (median / p90 / p99, mean)
+   baseline 1000000            2064.5 / 2064.7 / 2070.6, 2064.7
+   C0 1082003                  2071.8 / 2076.4 / 2085.5, 2071.8
+   A first + commit 41082003   2072.4 / 2077.4 / 2086.2, 2072.4
+   B first + commit 51082003   2072.0 / 2076.2 / 2089.0, 2072.4
+   The p99 of 2145.1 measured for C0 earlier today did not repeat (2085.5 here).
+
+4) G2S landing, 99 % landed after issue in k-blocks, two trace runs each (parts 0 / 1 / 2)
+   up+gate  C0 182003                 A 1.34, 1.22   B 1.40, 1.15   B 1.49, 1.37     deadlines 1.00 / 1.67 / 1.34
+   up+gate  B first 10182003          B 1.22, 1.41   B 1.19, 1.19   A 1.20, 1.20     deadlines 1.00 / 1.67 / 1.34
+   up+gate  A first + commit 40182003 A 1.47, 1.41   B 1.51, 1.51   B 1.34, 1.40     deadlines 2.00 / 1.67 / 1.34
+   up+gate  B first + commit 50182003 B 1.22, 1.16   B 1.39, 1.01   A 1.28, 1.10     deadlines 2.00 / 1.67 / 1.34
+   up+gate  30182003 + C first        B 1.34, 1.72   B 1.33, 1.52   A 1.47, 1.47     deadlines 1.00 / 1.67 / 1.34
+   down     C0 182003                 A 1.09, 1.09   B 1.14, 0.84   B 0.88, 0.69
+   down     B first + commit 50182003 B 0.72, 0.84   B 0.95, 0.88   A 0.85, 0.85
+   down     30182003 + C first        B 1.16, 0.91   B 1.14, 0.89   A 1.12, 0.75
+   landed per quarter of the k-block, up+gate: C0 0.21 0.28 0.31 0.20; B first + commit 0.34 0.16 0.36 0.14
+   peak landing rate (1/16 bins): C0 3.64-3.76, B first + commit 3.19-3.27
+</pre></details><details><summary>evict_ab_2026-12-09.txt — A, B cp.async eviction hint (default 클럭 착지 분포 포함)</summary><pre>L2 eviction priority on the A / B cp.async with the C0 load order (A A | B B | B B), GPU 0, 2026-12-09
+  exp 1: B evict_last + C evict_first      --stagger 600082003 --c-evict first   (trace build 600182003)
+  exp 2: A evict_first + C evict_first     --stagger 100082003 --c-evict first   (trace build 100182003)
+  references: C0 = --stagger 82003, C0 + C first = --stagger 82003 --c-evict first
+Stagger digit 100000000 = a + 3 * b (0 stock, 1 evict_first, 2 evict_last for A / B), main-loop copies only.
+Hinted copy: createpolicy.fractional + cp.async.cg.shared.global.L2::cache_hint.L2::128B with a source-size operand
+(zero fill) instead of the stock predicated cp.async. Not separated from the policy itself (no evict_normal control run).
+ptxas (sm_120a) emits a faulting LDGSTS for a hinted cp.async whose shared address is &quot;register + uniform register&quot;;
+the address is XORed with threadIdx.z to force it into one register. --check PASS on all four shapes for every setting.
+
+1) GEMM TFLOPS, median of 6 interleaved runs (percent vs baseline) [min-max]
+   op       baseline   C0               C0 + C first     exp 1 B last + C first          exp 2 A first + C first
+   upgate   414.3      407.4 (-1.65%)   408.1 (-1.48%)   405.1 (-2.21%) [402.4-406.5]    395.3 (-4.59%) [390.8-395.9]
+   lmhead   399.6      398.4 (-0.30%)   398.4 (-0.30%)   396.6 (-0.74%) [396.2-397.7]    369.2 (-7.60%) [369.1-370.6]
+   down     369.9      370.9            370.9            370.1                           371.4      (two clock states, ranges overlap)
+   oproj    355.8      345.9            345.6            345.5                           345.6      (two clock states 345 / 365, not separable)
+
+2) Landing-time distribution per part (scripts/bw_landing.py, 3 trace runs per setting averaged)
+   part 0 = A, parts 1 and 2 = B. deadline = time after issue at which the wait at the stage boundary asks for the part.
+   The time base of exp 2 on up+gate and LM head is distorted (k-block estimate 1991 ticks instead of about 2200, because
+   the kernel stalls in the wait), so its issue times and percentiles are approximate; nan = not reached in the window.
+
+=== M,N,K = 8192,2048,2048
+C0  (3 runs, trace-build k-block 2194 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.81  0.87  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.00 %
+  1     0.45     1.55   |  0.48  0.91  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.20  0.66  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.44 |  0.00 %
+C0+Cfirst  (3 runs, trace-build k-block 2195 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.82  0.88  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.00 %
+  1     0.45     1.55   |  0.47  0.90  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.20  0.66  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.38 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.20  0.35  0.93  1.00  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.53 |  0.00 %
+  1     0.39     1.61   |  0.04  0.68  0.97  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.33  +0.46 |  0.00 %
+  2     0.70     1.30   |  0.02  0.55  0.85  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.52 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2080 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.50  0.60  1.00  1.00  1.00  1.00  1.00  1.00 | +0.41  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.47  0.79  1.00  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.32 |  0.00 %
+  2     0.74     1.26   |  0.03  0.26  0.86  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.48 |  0.00 %
+=== M,N,K = 8192,2048,8192
+C0  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.46  0.58  0.81  0.93  0.96  0.97  1.00  1.00 | +0.53  +0.72  +1.09 |  2.70 %
+  1     0.44     1.56   |  0.27  0.62  0.79  0.88  0.93  0.98  0.99  1.00  1.00  1.00 | +0.21  +0.65  +0.90 |  0.00 %
+  2     0.72     1.28   |  0.12  0.43  0.88  0.91  0.97  0.98  1.00  1.00  1.00  1.00 | +0.38  +0.44  +0.88 |  0.00 %
+C0+Cfirst  (3 runs, trace-build k-block 2204 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.45  0.56  0.83  0.94  0.97  0.98  1.00  1.00 | +0.53  +0.66  +1.09 |  2.38 %
+  1     0.44     1.56   |  0.28  0.63  0.80  0.87  0.93  0.98  0.99  1.00  1.00  1.00 | +0.21  +0.65  +0.84 |  0.00 %
+  2     0.71     1.29   |  0.11  0.41  0.89  0.94  0.97  0.98  1.00  1.00  1.00  1.00 | +0.38  +0.38  +0.88 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.07  0.23  0.72  0.93  0.96  0.98  0.99  1.00  1.00 | +0.47  +0.53  +1.03 |  1.07 %
+  1     0.39     1.61   |  0.01  0.51  0.78  0.91  0.95  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.83 |  0.00 %
+  2     0.70     1.30   |  0.01  0.27  0.71  0.92  0.97  0.99  1.00  1.00  1.00  1.00 | +0.39  +0.52  +0.83 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2081 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.28  0.41  0.76  0.94  0.99  1.00  1.00  1.00 | +0.59  +0.72  +0.91 |  0.42 %
+  1     0.46     1.54   |  0.34  0.60  0.95  0.98  0.99  0.99  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.57 |  0.00 %
+  2     0.74     1.26   |  0.02  0.17  0.87  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.60 |  0.00 %
+=== M,N,K = 8192,16384,2048
+C0  (3 runs, trace-build k-block 2228 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.74  0.79  0.96  0.96  0.96  0.96  0.99  1.00 | +0.34  +0.59  +1.22 |  3.80 %
+  1     0.44     1.56   |  0.31  0.60  0.81  0.87  0.91  0.95  0.97  0.98  0.99  1.00 | +0.28  +0.65  +1.40 |  0.46 %
+  2     0.73     1.27   |  0.21  0.40  0.87  0.90  0.96  0.97  0.98  0.98  0.99  1.00 | +0.36  +0.55  +1.36 |  1.34 %
+C0+Cfirst  (3 runs, trace-build k-block 2236 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.73  0.79  0.96  0.96  0.96  0.96  0.99  1.00 | +0.34  +0.59  +1.34 |  4.23 %
+  1     0.44     1.56   |  0.31  0.59  0.80  0.86  0.89  0.94  0.96  0.98  0.99  0.99 | +0.28  +0.65  +1.40 |  0.76 %
+  2     0.73     1.27   |  0.23  0.38  0.86  0.89  0.94  0.96  0.98  0.98  0.98  0.99 | +0.36  +0.55  +1.49 |  1.80 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2217 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.16  0.33  0.90  0.95  0.95  0.96  0.96  0.99  1.00 | +0.47  +0.53  +1.22 |  4.01 %
+  1     0.38     1.62   |  0.01  0.53  0.73  0.84  0.89  0.92  0.97  0.98  0.98  0.99 | +0.27  +0.71  +1.52 |  0.82 %
+  2     0.73     1.27   |  0.03  0.32  0.81  0.91  0.94  0.96  0.97  0.97  0.98  1.00 | +0.37  +0.49  +1.43 |  2.01 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 1991 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.01  0.21  0.33  0.72  0.82  0.87  0.88  0.95  0.98 | +0.59  +1.16  +1.91 | 11.70 %
+  1     0.48     1.52   |  0.40  0.49  0.79  0.80  0.84  0.91  0.92  0.95  0.96  0.97 | +0.30  +0.73  +nan |  2.61 %
+  2     0.89     1.11   |  0.14  0.76  0.85  0.88  0.93  0.94  0.94  0.95  0.96  0.98 | +0.21  +0.58  +nan |  4.88 %
+=== M,N,K = 8192,128256,2048
+C0  (3 runs, trace-build k-block 2200 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.79  0.86  0.99  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.30 %
+  1     0.45     1.55   |  0.42  0.82  0.94  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.03 %
+  2     0.72     1.28   |  0.20  0.61  0.96  0.97  0.99  0.99  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.10 %
+C0+Cfirst  (3 runs, trace-build k-block 2200 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.80  0.86  0.99  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.30 %
+  1     0.45     1.55   |  0.43  0.83  0.95  0.98  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.04 %
+  2     0.72     1.28   |  0.20  0.61  0.97  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.12 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.34  0.91  0.98  0.99  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.72 |  0.40 %
+  1     0.39     1.61   |  0.04  0.66  0.89  0.96  0.98  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.83 |  0.07 %
+  2     0.70     1.30   |  0.02  0.50  0.79  0.94  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.77 |  0.18 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 1993 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.01  0.22  0.34  0.74  0.84  0.88  0.89  0.96  0.98 | +0.59  +1.09  +1.84 | 10.57 %
+  1     0.48     1.52   |  0.40  0.50  0.78  0.80  0.84  0.91  0.92  0.95  0.97  0.97 | +0.30  +0.74  +nan |  2.50 %
+  2     0.87     1.13   |  0.14  0.75  0.85  0.88  0.93  0.94  0.94  0.95  0.96  0.98 | +0.22  +0.59  +nan |  4.64 %
+</pre></details><details><summary>g2s_time_2026-12-09.txt — G2S 단독 시간 (default 클럭)</summary><pre># scripts/g2s_time.cu, GPU 0 (RTX PRO 6000 Blackwell, 188 SMs), 2026-12-09. One CTA per SM, 8 warps.
+# stage = 6 cp.async x 256 threads x 16 B = 24,576 B (one k-block of the 128x256x32 tile). src = how much memory is read
+# before the same line comes back (18-111 MB stays in L2, 148 MB and up comes from DRAM).
+# Section 3 loops carry the trace (6 mbarrier arrives + 1 test per stage) and are 12-43 % slower than the section 2 loops.
+== 1. G2S alone (cycles per stage of 24,576 B; median over CTA x warp) ==
+drained                          grid=  1 src=    0 MB:   1168.0 cycles per stage (min 1168.0 max 1168.0)  -&gt; 48.3 GB/s per SM at 2297 MHz
+pipelined                        grid=  1 src=    0 MB:    768.6 cycles per stage (min 768.6 max 768.6)  -&gt; 73.3 GB/s per SM at 2293 MHz
+drained                          grid=188 src=   18 MB:   1490.7 cycles per stage (min 1387.8 max 1521.7)  -&gt; 37.1 GB/s per SM at 2251 MHz
+pipelined                        grid=188 src=   18 MB:   1424.7 cycles per stage (min 1240.3 max 1432.2)  -&gt; 39.4 GB/s per SM at 2286 MHz
+pipelined                        grid=188 src=   74 MB:   1427.0 cycles per stage (min 1247.5 max 1431.8)  -&gt; 39.4 GB/s per SM at 2290 MHz
+pipelined                        grid=188 src=  111 MB:   1424.8 cycles per stage (min 1247.3 max 1431.7)  -&gt; 39.5 GB/s per SM at 2287 MHz
+pipelined                        grid=188 src=  148 MB:   5393.6 cycles per stage (min 5099.3 max 5400.9)  -&gt; 10.5 GB/s per SM at 2298 MHz
+pipelined                        grid=188 src=  222 MB:   6929.8 cycles per stage (min 6168.1 max 6946.9)  -&gt; 8.1 GB/s per SM at 2296 MHz
+pipelined                        grid=188 src=  296 MB:   6860.4 cycles per stage (min 6123.4 max 6868.6)  -&gt; 8.2 GB/s per SM at 2299 MHz
+pipelined                        grid=188 src= 1183 MB:   6891.2 cycles per stage (min 6149.9 max 6901.7)  -&gt; 8.2 GB/s per SM at 2298 MHz
+pipelined, issue/wait split      grid=188 src=   18 MB:   527.9 cycles per stage in the 6 cp.async + commit,   712.3 in the wait
+== 2. GEMM-like stage (issue, commit, wait_group 2, sync, 64 mma) with and without G2S ==
+64 mma                           grid=188 src=       -:   2049.0 cycles per stage (min 2048.7 max 2049.2)
+64 mma + 100-cycle idle          grid=188 src=       -:   2252.1 cycles per stage (min 2252.1 max 2252.1)
+64 mma + 200-cycle idle          grid=188 src=       -:   2333.1 cycles per stage (min 2333.1 max 2333.1)
+64 mma + 400-cycle idle          grid=188 src=       -:   2549.1 cycles per stage (min 2549.1 max 2549.1)
+64 mma + G2S                     grid=188 src=   18 MB:   2329.2 cycles per stage (min 2324.6 max 2330.6)
+64 mma + G2S, split              grid=188 src=   18 MB:   145.3 cycles per stage in the 6 cp.async + commit,     5.0 in the wait
+64 mma + G2S                     grid=188 src= 1183 MB:   6848.5 cycles per stage (min 6112.4 max 6858.7)
+64 mma + 16 ld                   grid=188 src=       -:   2070.1 cycles per stage (min 2069.9 max 2070.1)
+64 mma + 16 ld + 100-cycle idle  grid=188 src=       -:   2068.1 cycles per stage (min 2068.0 max 2068.1)
+64 mma + 16 ld + 200-cycle idle  grid=188 src=       -:   2071.1 cycles per stage (min 2071.0 max 2071.1)
+64 mma + 16 ld + 400-cycle idle  grid=188 src=       -:   2068.2 cycles per stage (min 2068.1 max 2068.2)
+64 mma + 16 ld + 800-cycle idle  grid=188 src=       -:   2441.2 cycles per stage (min 2441.1 max 2441.2)
+64 mma + 16 ld + 1600-cycle idle grid=188 src=       -:   3246.2 cycles per stage (min 3246.1 max 3246.2)
+  (idle really spent, 400)       grid=188 src=       -:   458.0 cycles per stage in the 6 cp.async + commit,     0.0 in the wait
+64 mma + 16 ld + G2S             grid=188 src=   18 MB:   2118.0 cycles per stage (min 2116.6 max 2121.4)
+64 mma + 16 ld + G2S, split      grid=188 src=   18 MB:   168.1 cycles per stage in the 6 cp.async + commit,    13.0 in the wait
+64 mma + 16 ld + G2S             grid=188 src= 1183 MB:   6848.3 cycles per stage (min 6107.8 max 6860.9)
+64 mma + 16 ld + G2S, split      grid=188 src= 1183 MB:   672.5 cycles per stage in the 6 cp.async + commit,  3637.7 in the wait
+== 3. landing profile (one barrier test per stage; the traced loop is the one timed here) ==
+alone, drained                   grid=  1 src=    0 MB:   1451.4 cycles per stage (min 1451.4 max 1451.4)  -&gt; 38.7 GB/s per SM at 2283 MHz
+    landed % by 1/8 stage after issue:   -   -   -  35  54  76  99 100 100
+    50 % landed after 0.53 stage (775 cycles), 90 % after 0.76 (1106), 99 % after 0.81 (1176)
+alone, drained                   grid=188 src=   18 MB:   1639.4 cycles per stage (min 1599.1 max 1658.4)  -&gt; 33.8 GB/s per SM at 2256 MHz
+    landed % by 1/8 stage after issue:   -   -  20  26  56  82 100 100 100 100
+    50 % landed after 0.54 stage (881 cycles), 90 % after 0.74 (1221), 99 % after 0.81 (1323)
+under MMA                        grid=188 src=   18 MB:   2598.3 cycles per stage (min 2597.6 max 2599.3)
+    landed % by 1/8 stage after issue:   -   -  37  97  99  98 100 100 100 100 100 100 100 100 100 100 100 100
+    50 % landed after 0.34 stage (882 cycles), 90 % after 0.42 (1100), 99 % after 0.55 (1439)
+under S2R + MMA                  grid=188 src=   18 MB:   3036.5 cycles per stage (min 3018.5 max 3056.7)
+    landed % by 1/8 stage after issue:   -  37  58  97 100 100 100 100   - 100 100 100 100 100 100 100 100
+    50 % landed after 0.26 stage (799 cycles), 90 % after 0.41 (1260), 99 % after 0.52 (1582)
+</pre></details><details><summary>breakdown_time_2026-12-09.txt — MMA / S2R 시간</summary><pre>MMA step (32 mma)                  warps=8:   1024.7 cycles per iteration (min 969.0 max 1024.7)  [0 ldmatrix, 32 mma per iteration]
+S2R step (8 ldmatrix.x4)           warps=8:    256.6 cycles per iteration (min 256.5 max 256.9)  [8 ldmatrix, 0 mma per iteration]
+S2R then MMA, one step             warps=8:   1046.2 cycles per iteration (min 1045.4 max 1046.4)  [8 ldmatrix, 32 mma per iteration]
+S2R interleaved in MMA, one step   warps=8:   1034.1 cycles per iteration (min 1034.1 max 1034.1)  [8 ldmatrix, 32 mma per iteration]
+1 ldmatrix + 4 mma                 warps=8:    128.6 cycles per iteration (min 128.5 max 128.6)  [1 ldmatrix, 4 mma per iteration]
+stage: 2x(S2R, MMA) + sync         warps=8:   2265.1 cycles per iteration (min 2265.1 max 2265.1)  [16 ldmatrix, 64 mma per iteration]
+stage: 2x interleaved + sync       warps=8:   2068.8 cycles per iteration (min 2068.6 max 2070.1)  [16 ldmatrix, 64 mma per iteration]
+MMA step (32 mma)                  warps=4:    514.4 cycles per iteration (min 514.4 max 514.4)  [0 ldmatrix, 32 mma per iteration]
+S2R step (8 ldmatrix.x4)           warps=4:    135.6 cycles per iteration (min 135.6 max 135.6)  [8 ldmatrix, 0 mma per iteration]
+S2R then MMA, one step             warps=4:    548.6 cycles per iteration (min 548.6 max 548.7)  [8 ldmatrix, 32 mma per iteration]
+S2R interleaved in MMA, one step   warps=4:    552.1 cycles per iteration (min 552.0 max 552.1)  [8 ldmatrix, 32 mma per iteration]
+1 ldmatrix + 4 mma                 warps=4:     67.2 cycles per iteration (min 67.2 max 67.2)  [1 ldmatrix, 4 mma per iteration]
+stage: 2x(S2R, MMA) + sync         warps=4:   1190.0 cycles per iteration (min 1190.0 max 1190.0)  [16 ldmatrix, 64 mma per iteration]
+stage: 2x interleaved + sync       warps=4:   1041.0 cycles per iteration (min 1041.0 max 1041.0)  [16 ldmatrix, 64 mma per iteration]
+MMA step (32 mma)                  warps=1:    514.4 cycles per iteration (min 514.4 max 514.4)  [0 ldmatrix, 32 mma per iteration]
+S2R step (8 ldmatrix.x4)           warps=1:     90.0 cycles per iteration (min 90.0 max 90.0)  [8 ldmatrix, 0 mma per iteration]
+S2R then MMA, one step             warps=1:    548.1 cycles per iteration (min 548.1 max 548.1)  [8 ldmatrix, 32 mma per iteration]
+S2R interleaved in MMA, one step   warps=1:    550.0 cycles per iteration (min 550.0 max 550.0)  [8 ldmatrix, 32 mma per iteration]
+1 ldmatrix + 4 mma                 warps=1:     67.2 cycles per iteration (min 67.2 max 67.2)  [1 ldmatrix, 4 mma per iteration]
+stage: 2x(S2R, MMA) + sync         warps=1:   1134.0 cycles per iteration (min 1134.0 max 1134.0)  [16 ldmatrix, 64 mma per iteration]
+stage: 2x interleaved + sync       warps=1:   1041.0 cycles per iteration (min 1041.0 max 1041.0)  [16 ldmatrix, 64 mma per iteration]
+</pre></details><details><summary>mma_time_2026-12-09.txt — mma 시간</summary><pre>acc= 1 grid=  1 warps=1: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.63 ns wall per mma per warp, SM rate 12.63 ns per mma -&gt; 0.32 TFLOPS/SM
+acc= 8 grid=  1 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 7.01 ns per mma -&gt; 0.58 TFLOPS/SM
+acc=32 grid=  1 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 7.02 ns per mma -&gt; 0.58 TFLOPS/SM
+acc= 1 grid=  1 warps=2: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.61 ns wall per mma per warp, SM rate 6.31 ns per mma -&gt; 0.65 TFLOPS/SM
+acc= 8 grid=  1 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 3.51 ns per mma -&gt; 1.17 TFLOPS/SM
+acc=32 grid=  1 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 3.50 ns per mma -&gt; 1.17 TFLOPS/SM
+acc= 1 grid=  1 warps=4: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.62 ns wall per mma per warp, SM rate 3.15 ns per mma -&gt; 1.30 TFLOPS/SM
+acc= 8 grid=  1 warps=4: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.01 ns wall per mma per warp, SM rate 1.75 ns per mma -&gt; 2.34 TFLOPS/SM
+acc=32 grid=  1 warps=4: 16.11 cycles per mma per warp (min 16.11 max 16.11), 7.02 ns wall per mma per warp, SM rate 1.75 ns per mma -&gt; 2.33 TFLOPS/SM
+acc= 1 grid=  1 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.91 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.36 TFLOPS/SM
+acc= 8 grid=  1 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.92 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.35 TFLOPS/SM
+acc=32 grid=  1 warps=8: 32.01 cycles per mma per warp (min 32.01 max 32.01), 13.92 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.35 TFLOPS/SM
+acc= 1 grid=188 warps=1: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.63 ns wall per mma per warp, SM rate 12.63 ns per mma -&gt; 0.32 TFLOPS/SM
+acc= 8 grid=188 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 7.03 ns per mma -&gt; 0.58 TFLOPS/SM
+acc=32 grid=188 warps=1: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 7.02 ns per mma -&gt; 0.58 TFLOPS/SM
+acc= 1 grid=188 warps=2: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.64 ns wall per mma per warp, SM rate 6.32 ns per mma -&gt; 0.65 TFLOPS/SM
+acc= 8 grid=188 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 3.51 ns per mma -&gt; 1.17 TFLOPS/SM
+acc=32 grid=188 warps=2: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.02 ns wall per mma per warp, SM rate 3.51 ns per mma -&gt; 1.17 TFLOPS/SM
+acc= 1 grid=188 warps=4: 29.00 cycles per mma per warp (min 29.00 max 29.00), 12.64 ns wall per mma per warp, SM rate 3.16 ns per mma -&gt; 1.30 TFLOPS/SM
+acc= 8 grid=188 warps=4: 16.10 cycles per mma per warp (min 16.10 max 16.10), 7.03 ns wall per mma per warp, SM rate 1.76 ns per mma -&gt; 2.33 TFLOPS/SM
+acc=32 grid=188 warps=4: 16.11 cycles per mma per warp (min 16.11 max 16.11), 7.03 ns wall per mma per warp, SM rate 1.76 ns per mma -&gt; 2.33 TFLOPS/SM
+acc= 1 grid=188 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.94 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.35 TFLOPS/SM
+acc= 8 grid=188 warps=8: 32.00 cycles per mma per warp (min 32.00 max 32.00), 13.95 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.35 TFLOPS/SM
+acc=32 grid=188 warps=8: 32.01 cycles per mma per warp (min 32.01 max 32.02), 13.95 ns wall per mma per warp, SM rate 1.74 ns per mma -&gt; 2.35 TFLOPS/SM
+</pre></details><p class="mut">2026-12-07, 2026-12-08 날짜의 결과 폴더와 파일(final_2026-12-08, freq_2026-12-08, sm_stagger, sustain 등)은 이 보고서의 범위가 아니라 싣지 않았습니다.</p><div class="pn"><a href="scope_plan.html">← 9. 오실로스코프 실험 계획</a><span></span></div></main></div></body></html>

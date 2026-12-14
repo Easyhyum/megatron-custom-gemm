@@ -46,6 +46,8 @@ struct Args {
   double sm_stagger_us = 0;    // gemm mode: SM stagger step per group (microseconds at 2170 MHz)
   int sm_group = 16;           // SMs (first-wave CTAs) per stagger group
   int perm_ops = 3;            // gemm mode: operands the G2S permutation applies to (1 A, 2 B, 3 both)
+  int c_hint = 0;              // gemm mode: L2 eviction priority of the C stores
+  int pre = 0;                 // gemm mode (N0): before every launch 1 = flush L2, 2 = read A, 4 = read B (sum)
   bool no_load = false;        // gemm mode diagnostic: main loop without loads
 #ifndef TG_DEFAULT_STAGGER
 #define TG_DEFAULT_STAGGER 0
@@ -93,6 +95,10 @@ void usage() {
       "                           spaced points of the k-block (21NN adds the trace)\n"
       "  --no-load                gemm mode diagnostic: the main loop issues no cp.async (same code, no\n"
       "                           memory traffic; results are invalid, do not combine with --check)\n"
+      "  --pre N                  gemm mode (N0): L2 state before every launch, bit field: 1 = read a 1 GiB\n"
+      "                           scratch buffer (flush), 4 = read B, 2 = read A (in this order)\n"
+      "  --c-evict off|first|last|normal\n"
+      "                           gemm mode: L2 eviction priority hint on the stores of C (default off = stock store)\n"
       "  --dump-threads           gemm mode: print slot and global coordinates of every thread, then exit\n"
       "  --iters 50 --warmup 5\n"
       "  --check                  g2s: verify SMEM contents; gemm: compare with cuBLAS (rel err <= 1e-2)\n"
@@ -129,6 +135,20 @@ Args parse(int argc, char** argv) {
     else if (f == "--g2s-perm-file") a.perm_file = val();
     else if (f == "--dump-threads") a.dump_threads = true;
     else if (f == "--no-load") a.no_load = true;
+    else if (f == "--pre") {
+      a.pre = std::stoi(val());
+#ifndef TG_N0
+      if (a.pre) die("--pre is an N0 option: use the n0_bench binary");
+#endif
+    }
+    else if (f == "--c-evict") {
+      const std::string v = val();
+      a.c_hint = v == "first" ? 1 : v == "last" ? 2 : v == "normal" ? 3 : v == "off" ? 0 : -1;
+      if (a.c_hint < 0) die("--c-evict must be off, first, last or normal");
+#ifndef TG_N0
+      if (a.c_hint) die("--c-evict is an N0 option: use the n0_bench binary");
+#endif
+    }
     else if (f == "--freq-trace") a.freq_trace = std::stoi(val());
     else if (f == "--freq-out") a.freq_out = val();
     else if (f == "--single-runs") a.single_runs = std::stoi(val());
@@ -172,6 +192,7 @@ Args parse(int argc, char** argv) {
   if (a.stagger < 0 || (a.stagger > 5 && a.stagger < 1000) || (a.stagger && a.mode != "gemm")) die("--stagger must be 0..5 or a split code 1TEO (gemm mode)");
   if (a.stagger) a.g2s_method += "+stagger" + std::to_string(a.stagger);
   if (a.no_load) a.g2s_method += "+noload";
+  if (a.c_hint) a.g2s_method += a.c_hint == 1 ? "+Cfirst" : a.c_hint == 2 ? "+Clast" : "+Cnormal";
   if (a.perm_ops != 3) a.g2s_method += a.perm_ops == 1 ? "+permA" : "+permB";
   return a;
 }
@@ -637,6 +658,7 @@ int run_gemm(const Args& a) {
   p.m = int(a.m); p.n = int(a.n); p.k = int(a.k);
   p.stagger = a.stagger;
   p.no_load = a.no_load;
+  p.c_hint = a.c_hint;
   p.perm_ops = a.perm_ops;
   p.sm_ticks = unsigned(a.sm_stagger_us * 2170.0 + 0.5); p.sm_group = unsigned(a.sm_group);
   {
@@ -654,7 +676,21 @@ int run_gemm(const Args& a) {
   p.stats = dstats;
   p.thread_perm = (a.k1 == 1 && !control && !hist) ? nullptr : dperm;   // k1 = 1 is the unmodified CUTLASS path
 
+#ifdef TG_N0
+  void* dflush = nullptr;
+  const size_t flush_bytes = size_t(1) << 30;
+  if (a.pre & 1) { CUDA_OK(cudaMalloc(&dflush, flush_bytes)); CUDA_OK(cudaMemset(dflush, 1, flush_bytes)); }
+  // --pre: state of the L2 cache at the start of the launch. The read kernels run before the launch
+  // on the same stream (inside the timed interval only as far as the events of measure() go: see README)
+  auto launch = [&] {
+    if (a.pre & 1) tg::touch_launch(dflush, flush_bytes);
+    if (a.pre & 4) tg::touch_launch(db, b_bytes);
+    if (a.pre & 2) tg::touch_launch(da, a_bytes);
+    tg::cgemm_launch(ts, a.stages, p, nullptr);
+  };
+#else
   auto launch = [&] { tg::cgemm_launch(ts, a.stages, p, nullptr); };
+#endif
   const double flops = 2.0 * double(a.m) * double(a.n) * double(a.k);
 
   // ---- --check: compare with cuBLAS BF16 (FP32 compute) -------------------------------------
@@ -724,7 +760,7 @@ int run_gemm(const Args& a) {
   r.tflops = flops / sec / 1e12;
   const long concurrent = std::min<long>(num_cta, long(r.num_sms) * info.blocks_per_sm);
   r.t_kblock_us = sec * 1e6 * double(concurrent) / (double(num_cta) * kblocks);
-  if (ph_trace == 1 || ph_trace == 2) {
+  if (ph_trace == 1 || ph_trace == 2 || ph_trace == 4 || ph_trace == 5 || ph_trace >= 6) {   // 4 (N0), 6 - 8 (N1): start and end in globaltimer ns
     // SM phase: per CTA kernel start, end of k-blocks 16 and 48, main loop end (clock64 ticks)
     std::vector<unsigned long long> t(size_t(num_cta) * 4);
     CUDA_OK(cudaMemcpy(t.data(), dstats, t.size() * 8, cudaMemcpyDeviceToHost));

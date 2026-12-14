@@ -1,0 +1,40 @@
+B-first part order and A evict_last prefetch on top of C0 (--stagger 82003), GPU 0, 2026-12-09
+Stagger digit 10000000: 1 = parts issued B lo, B hi, A (C0: A, B lo, B hi); 2 = prefetch.global.L2::evict_last before
+every A cp.async; 3 = both.  10082003 / 20082003 / 30082003.  Build: build_tl (TG_ONLY=3). --check PASS (up+gate, down).
+
+1) Does prefetch.global.L2::evict_last protect lines in L2? (scripts/l2_prefetch_test.cu; re-read time of R in ms, median of 7)
+   R = 32 MB (hot 0.013, cold 0.033-0.051)      stores:  none    stock 64  stock 256  stock 1024  evict_first 256
+   read only                                            0.013   0.013     0.051      0.049       0.025
+   read + prefetch evict_last                           0.013   0.013     0.025      0.025       0.024
+   read + prefetch evict_normal                         0.013   0.012     0.025      0.024       0.024
+   prefetch evict_last only (cold lines)                0.025   0.034     0.035      0.033       0.035
+   R = 64 MB (hot 0.020, cold 0.059)
+   read only                                            0.020   0.052     0.060      0.059       0.058
+   read + prefetch evict_last                           0.021   0.056     0.063      0.061       0.063
+   R = 128 MB (hot 0.039, cold 0.132)
+   read only                                            0.039   0.112     0.127      0.127       0.127
+   read + prefetch evict_last                           0.039   0.116     0.133      0.132       0.133
+   -> a prefetch keeps part of a 32 MB region (0.025 instead of 0.051 ms), evict_last no more than evict_normal;
+      nothing is kept of 64 MB or 128 MB. Prefetch alone does not bring cold lines in reliably.
+
+2) GEMM TFLOPS, median of 5 interleaved runs after a warm-up round (O-proj: 10 runs)
+   op       baseline   C0 82003         B first 10082003   A prefetch 20082003   both 30082003
+   oproj    345.7      345.8 (+0.0%)    345.8 (+0.0%)      341.0 (-1.4%)         341.3 (-1.3%)
+   down     368.9      368.8 (-0.0%)    369.4 (+0.1%)      361.3 (-2.1%)         362.6 (-1.7%)
+   upgate   413.0      406.1 (-1.7%)    406.4 (-1.6%)      400.4 (-3.1%)         399.6 (-3.2%)
+   lmhead   396.5      395.3 (-0.3%)    395.7 (-0.2%)      386.1 (-2.6%)         386.6 (-2.5%)
+   (percent vs baseline; spread inside a setting about +-0.3 %)
+
+3) G2S landing per part, bandwidth trace (two runs each): 99 % landed after issue, k-blocks.
+   Deadline enforced by the commit groups: part 0 1.00, part 1 1.67, part 2 1.34.
+                         part 0            part 1            part 2            landed per quarter
+   up+gate C0            A  1.16, 1.16     B  1.15, 1.15     B  1.12, 1.31     0.21 0.28 0.31 0.20
+   up+gate B first       B  1.22, 1.22     B  1.19, 1.18     A  1.08, 1.08     0.33 0.17 0.33 0.17
+   up+gate B first + pf  B  1.34, 1.28     B  1.34, 1.34     A  1.47, 1.28     0.32 0.18 0.36 0.15
+   down C0               A  1.09, 1.09     B  0.96, 0.96     B  0.75, 0.75     0.18 0.19 0.38 0.24
+   down B first          B  0.84, 0.84     B  0.87, 0.94     A  0.85, 0.85     0.26 0.24 0.37 0.14
+   down B first + pf     B  1.16, 1.16     B  1.15, 0.90     A  1.06, 0.81     0.30 0.17 0.41 0.13
+
+Result: B first costs nothing and moves the tail: down has every part inside its deadline, up+gate has A inside its
+deadline but the first B part, which now sits in the 1.00 k-block slot, is later than before (1.22 vs 1.16).
+The A prefetch costs 1.3-2.6 % and makes the tails longer.

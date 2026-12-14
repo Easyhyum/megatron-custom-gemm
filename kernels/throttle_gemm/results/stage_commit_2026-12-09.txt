@@ -1,0 +1,39 @@
+Stage commit (commit before part 0) and the combination C evict_first + A evict_last + B-then-A order, GPU 0, 2026-12-09
+Stagger digit 10000000 is a bit field on top of 82003 (C0): 1 = parts issued B, B, A (per thread: B B | B B | A A);
+2 = prefetch.global.L2::evict_last before every A cp.async; 4 = commit at the stage boundary before part 0 is issued.
+--c-evict first = C stores with L2 evict_first. Build: build_tl (TG_ONLY=3). --check PASS for every setting used below.
+
+1) Commit groups and the deadline they enforce (P(i) = stage boundary of k-block i, wait_group 1 at every P)
+   C0 / bit 4 off:  at P(i): issue part 0 of stage S, commit, wait.  group = {parts 1, 2 of the previous stage, part 0 of S}
+                    -> part 0 must be complete at P(i+1): deadlines 1.00 / 1.67 / 1.34 k-block
+   bit 4 on:        at P(i): commit, issue part 0 of stage S, wait.  group = {parts 0, 1, 2 of one stage}
+                    -> the whole stage must be complete at P(i+2): deadlines 2.00 / 1.67 / 1.34 k-block
+
+2) GEMM TFLOPS, median of 7 interleaved runs (percent vs baseline) [min-max]
+   run A               baseline   C0 82003         B first 10082003   A first + commit 40082003   B first + commit 50082003
+   upgate              413.8      406.4 (-1.76%)   406.2 (-1.82%)     405.1 (-2.08%)              407.9 (-1.41%)  [406.9-408.4]
+   lmhead              397.0      395.6 (-0.34%)   396.2 (-0.19%)     394.7 (-0.57%)              395.4 (-0.40%)
+   run B               baseline   C0 82003         50082003           50082003 + C first          30082003 + C first (B first, A evict_last, C evict_first)
+   upgate              413.6      405.2 (-2.03%)   407.0 (-1.60%)     407.1 (-1.57%)              399.2 (-3.48%)  [397.7-401.0]
+   lmhead              396.4      395.3 (-0.28%)   395.2 (-0.30%)     395.2 (-0.30%)              386.3 (-2.55%)  [386.0-387.1]
+   O-proj and down ran in two clock states in these runs (O-proj about 345 or 365, down about 369 or 393 TFLOPS,
+   in every setting), so their medians do not separate the settings and are left out.
+
+3) k-block period from the phase trace, up+gate, cycles (median / p90 / p99, mean)
+   baseline 1000000            2064.5 / 2064.7 / 2070.6, 2064.7
+   C0 1082003                  2071.8 / 2076.4 / 2085.5, 2071.8
+   A first + commit 41082003   2072.4 / 2077.4 / 2086.2, 2072.4
+   B first + commit 51082003   2072.0 / 2076.2 / 2089.0, 2072.4
+   The p99 of 2145.1 measured for C0 earlier today did not repeat (2085.5 here).
+
+4) G2S landing, 99 % landed after issue in k-blocks, two trace runs each (parts 0 / 1 / 2)
+   up+gate  C0 182003                 A 1.34, 1.22   B 1.40, 1.15   B 1.49, 1.37     deadlines 1.00 / 1.67 / 1.34
+   up+gate  B first 10182003          B 1.22, 1.41   B 1.19, 1.19   A 1.20, 1.20     deadlines 1.00 / 1.67 / 1.34
+   up+gate  A first + commit 40182003 A 1.47, 1.41   B 1.51, 1.51   B 1.34, 1.40     deadlines 2.00 / 1.67 / 1.34
+   up+gate  B first + commit 50182003 B 1.22, 1.16   B 1.39, 1.01   A 1.28, 1.10     deadlines 2.00 / 1.67 / 1.34
+   up+gate  30182003 + C first        B 1.34, 1.72   B 1.33, 1.52   A 1.47, 1.47     deadlines 1.00 / 1.67 / 1.34
+   down     C0 182003                 A 1.09, 1.09   B 1.14, 0.84   B 0.88, 0.69
+   down     B first + commit 50182003 B 0.72, 0.84   B 0.95, 0.88   A 0.85, 0.85
+   down     30182003 + C first        B 1.16, 0.91   B 1.14, 0.89   A 1.12, 0.75
+   landed per quarter of the k-block, up+gate: C0 0.21 0.28 0.31 0.20; B first + commit 0.34 0.16 0.36 0.14
+   peak landing rate (1/16 bins): C0 3.64-3.76, B first + commit 3.19-3.27

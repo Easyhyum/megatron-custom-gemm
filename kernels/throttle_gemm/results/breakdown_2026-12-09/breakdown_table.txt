@@ -1,0 +1,41 @@
+Breakdown per k-block: baseline (--stagger 0) vs G2S 3-way split + S2R spread (--stagger 82003)
+up+gate 8192x16384x2048, tile 128x256x32, 4 stages, 8 warps, GPU 0, 2026-12-09. cycles = %clock64 ticks; 1 k-block = 1 stage.
+
+1) Whole kernel (throttle_bench, non-trace build, --check PASS for both)
+                                   baseline      82003         diff
+   TFLOPS                          389.1         382.0         -1.8 %
+   wall time per k-block (us)      1.0133        1.0320        +1.8 %
+
+2) Per-CTA phase trace (--stagger 1000000 / 1082003; 4096 CTAs, 64 k-blocks each)
+                                   baseline      82003         diff
+   k-block period, median (cyc)    2064.5        2072.1        +7.6 (+0.37 %)
+   k-block period, mean            2064.6        2075.7        +11.1
+   k-block period, p90 / p99       2064.5/2069.8 2084.7/2145.1
+   kernel start -> end of k-block 16, median   38500   42657   +4157
+     of which not main-loop k-blocks (minus 17 periods)  3404   7431   +4028
+   end of k-block 48 -> loop end   30718         31158         +440
+   kernel start -> loop end        135380        140204        +4824 (+3.6 %)
+
+3) TC and S2R (scripts/breakdown_time.cu, standalone micro-benchmark, 188 CTAs x 8 warps; not the GEMM)
+   MMA step, 32 mma.sync                       1024.7 cyc
+   S2R step exposed, 8 ldmatrix.x4              256.6 cyc
+   S2R then MMA, one step (baseline order)     1046.2 cyc   (+21.5 over MMA only)
+   S2R interleaved in MMA (82003 order)        1034.1 cyc   (+9.4 over MMA only)
+   stage: 2 x (S2R, MMA) + sync                2265.1 cyc
+   stage: 2 x interleaved + sync               2068.8 cyc
+
+4) G2S (bandwidth trace build, --stagger 102001 = stock issue schedule, 182003; trace builds run 5-8 % slower)
+                                   baseline (102001)     82003 (182003)
+   TFLOPS of the trace run         359.4                 362.8
+   parts per stage                 1 x 24,576 B          3 x 8,192 B (p0 = A, p1 / p2 = halves of B)
+   issue position (code)           P                     P, P + 21 mma, P + 42 mma  (0 / 0.33 / 0.66 k-block)
+   issue time measured (k-block)   0.00                  0.00 / 0.44 / 0.73
+   landed 50 % after issue         0.53                  0.34 / 0.22 / 0.37
+   landed 90 % after issue         0.84                  0.59 / 0.65 / 0.49
+   landed 99 % after issue         1.28                  1.16 / 1.34 / 1.37
+   window to first read            2.00                  2.00 / 1.67 / 1.34
+   deadline enforced by wait_group 2.00 (wait_group 2)    1.00 / 1.67 / 1.34 (wait_group 1: part 0 shares a commit group with parts 1-2 of the previous stage)
+   landed per quarter of k-block   0.08 0.13 0.70 0.09   0.21 0.28 0.31 0.20
+   peak landing rate (1/16 bins, 1.0 = even)   8.49      3.72
+   peak issue rate                 16.0                  5.33
+   G2S 3-way without S2R spread (102003): quarters 0.28 0.27 0.26 0.18, peak landing 3.97

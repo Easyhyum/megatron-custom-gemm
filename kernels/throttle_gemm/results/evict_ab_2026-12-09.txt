@@ -1,0 +1,122 @@
+L2 eviction priority on the A / B cp.async with the C0 load order (A A | B B | B B), GPU 0, 2026-12-09
+  exp 1: B evict_last + C evict_first      --stagger 600082003 --c-evict first   (trace build 600182003)
+  exp 2: A evict_first + C evict_first     --stagger 100082003 --c-evict first   (trace build 100182003)
+  references: C0 = --stagger 82003, C0 + C first = --stagger 82003 --c-evict first
+Stagger digit 100000000 = a + 3 * b (0 stock, 1 evict_first, 2 evict_last for A / B), main-loop copies only.
+Hinted copy: createpolicy.fractional + cp.async.cg.shared.global.L2::cache_hint.L2::128B with a source-size operand
+(zero fill) instead of the stock predicated cp.async. Not separated from the policy itself (no evict_normal control run).
+ptxas (sm_120a) emits a faulting LDGSTS for a hinted cp.async whose shared address is "register + uniform register";
+the address is XORed with threadIdx.z to force it into one register. --check PASS on all four shapes for every setting.
+
+1) GEMM TFLOPS, median of 6 interleaved runs (percent vs baseline) [min-max]
+   op       baseline   C0               C0 + C first     exp 1 B last + C first          exp 2 A first + C first
+   upgate   414.3      407.4 (-1.65%)   408.1 (-1.48%)   405.1 (-2.21%) [402.4-406.5]    395.3 (-4.59%) [390.8-395.9]
+   lmhead   399.6      398.4 (-0.30%)   398.4 (-0.30%)   396.6 (-0.74%) [396.2-397.7]    369.2 (-7.60%) [369.1-370.6]
+   down     369.9      370.9            370.9            370.1                           371.4      (two clock states, ranges overlap)
+   oproj    355.8      345.9            345.6            345.5                           345.6      (two clock states 345 / 365, not separable)
+
+2) Landing-time distribution per part (scripts/bw_landing.py, 3 trace runs per setting averaged)
+   part 0 = A, parts 1 and 2 = B. deadline = time after issue at which the wait at the stage boundary asks for the part.
+   The time base of exp 2 on up+gate and LM head is distorted (k-block estimate 1991 ticks instead of about 2200, because
+   the kernel stalls in the wait), so its issue times and percentiles are approximate; nan = not reached in the window.
+
+=== M,N,K = 8192,2048,2048
+C0  (3 runs, trace-build k-block 2194 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.81  0.87  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.00 %
+  1     0.45     1.55   |  0.48  0.91  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.20  0.66  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.44 |  0.00 %
+C0+Cfirst  (3 runs, trace-build k-block 2195 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.82  0.88  1.00  1.00  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.00 %
+  1     0.45     1.55   |  0.47  0.90  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.27  +0.40 |  0.00 %
+  2     0.72     1.28   |  0.20  0.66  0.99  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.38 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.20  0.35  0.93  1.00  1.00  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.53 |  0.00 %
+  1     0.39     1.61   |  0.04  0.68  0.97  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.33  +0.46 |  0.00 %
+  2     0.70     1.30   |  0.02  0.55  0.85  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.52 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2080 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.50  0.60  1.00  1.00  1.00  1.00  1.00  1.00 | +0.41  +0.59  +0.59 |  0.00 %
+  1     0.46     1.54   |  0.47  0.79  1.00  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.32  +0.32 |  0.00 %
+  2     0.74     1.26   |  0.03  0.26  0.86  1.00  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.48 |  0.00 %
+=== M,N,K = 8192,2048,8192
+C0  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.46  0.58  0.81  0.93  0.96  0.97  1.00  1.00 | +0.53  +0.72  +1.09 |  2.70 %
+  1     0.44     1.56   |  0.27  0.62  0.79  0.88  0.93  0.98  0.99  1.00  1.00  1.00 | +0.21  +0.65  +0.90 |  0.00 %
+  2     0.72     1.28   |  0.12  0.43  0.88  0.91  0.97  0.98  1.00  1.00  1.00  1.00 | +0.38  +0.44  +0.88 |  0.00 %
+C0+Cfirst  (3 runs, trace-build k-block 2204 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.02  0.45  0.56  0.83  0.94  0.97  0.98  1.00  1.00 | +0.53  +0.66  +1.09 |  2.38 %
+  1     0.44     1.56   |  0.28  0.63  0.80  0.87  0.93  0.98  0.99  1.00  1.00  1.00 | +0.21  +0.65  +0.84 |  0.00 %
+  2     0.71     1.29   |  0.11  0.41  0.89  0.94  0.97  0.98  1.00  1.00  1.00  1.00 | +0.38  +0.38  +0.88 |  0.00 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.07  0.23  0.72  0.93  0.96  0.98  0.99  1.00  1.00 | +0.47  +0.53  +1.03 |  1.07 %
+  1     0.39     1.61   |  0.01  0.51  0.78  0.91  0.95  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.83 |  0.00 %
+  2     0.70     1.30   |  0.01  0.27  0.71  0.92  0.97  0.99  1.00  1.00  1.00  1.00 | +0.39  +0.52  +0.83 |  0.00 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 2081 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.28  0.41  0.76  0.94  0.99  1.00  1.00  1.00 | +0.59  +0.72  +0.91 |  0.42 %
+  1     0.46     1.54   |  0.34  0.60  0.95  0.98  0.99  0.99  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.57 |  0.00 %
+  2     0.74     1.26   |  0.02  0.17  0.87  0.98  1.00  1.00  1.00  1.00  1.00  1.00 | +0.35  +0.41  +0.60 |  0.00 %
+=== M,N,K = 8192,16384,2048
+C0  (3 runs, trace-build k-block 2228 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.74  0.79  0.96  0.96  0.96  0.96  0.99  1.00 | +0.34  +0.59  +1.22 |  3.80 %
+  1     0.44     1.56   |  0.31  0.60  0.81  0.87  0.91  0.95  0.97  0.98  0.99  1.00 | +0.28  +0.65  +1.40 |  0.46 %
+  2     0.73     1.27   |  0.21  0.40  0.87  0.90  0.96  0.97  0.98  0.98  0.99  1.00 | +0.36  +0.55  +1.36 |  1.34 %
+C0+Cfirst  (3 runs, trace-build k-block 2236 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.03  0.73  0.79  0.96  0.96  0.96  0.96  0.99  1.00 | +0.34  +0.59  +1.34 |  4.23 %
+  1     0.44     1.56   |  0.31  0.59  0.80  0.86  0.89  0.94  0.96  0.98  0.99  0.99 | +0.28  +0.65  +1.40 |  0.76 %
+  2     0.73     1.27   |  0.23  0.38  0.86  0.89  0.94  0.96  0.98  0.98  0.98  0.99 | +0.36  +0.55  +1.49 |  1.80 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2217 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.16  0.33  0.90  0.95  0.95  0.96  0.96  0.99  1.00 | +0.47  +0.53  +1.22 |  4.01 %
+  1     0.38     1.62   |  0.01  0.53  0.73  0.84  0.89  0.92  0.97  0.98  0.98  0.99 | +0.27  +0.71  +1.52 |  0.82 %
+  2     0.73     1.27   |  0.03  0.32  0.81  0.91  0.94  0.96  0.97  0.97  0.98  1.00 | +0.37  +0.49  +1.43 |  2.01 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 1991 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.01  0.21  0.33  0.72  0.82  0.87  0.88  0.95  0.98 | +0.59  +1.16  +1.91 | 11.70 %
+  1     0.48     1.52   |  0.40  0.49  0.79  0.80  0.84  0.91  0.92  0.95  0.96  0.97 | +0.30  +0.73  +nan |  2.61 %
+  2     0.89     1.11   |  0.14  0.76  0.85  0.88  0.93  0.94  0.94  0.95  0.96  0.98 | +0.21  +0.58  +nan |  4.88 %
+=== M,N,K = 8192,128256,2048
+C0  (3 runs, trace-build k-block 2200 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.79  0.86  0.99  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.30 %
+  1     0.45     1.55   |  0.42  0.82  0.94  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.03 %
+  2     0.72     1.28   |  0.20  0.61  0.96  0.97  0.99  0.99  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.10 %
+C0+Cfirst  (3 runs, trace-build k-block 2200 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.04  0.80  0.86  0.99  0.99  1.00  1.00  1.00  1.00 | +0.34  +0.53  +0.59 |  0.30 %
+  1     0.45     1.55   |  0.43  0.83  0.95  0.98  0.99  1.00  1.00  1.00  1.00  1.00 | +0.15  +0.34  +0.65 |  0.04 %
+  2     0.72     1.28   |  0.20  0.61  0.97  0.97  0.99  1.00  1.00  1.00  1.00  1.00 | +0.19  +0.38  +0.63 |  0.12 %
+exp1:Blast+Cfirst  (3 runs, trace-build k-block 2202 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.19  0.34  0.91  0.98  0.99  1.00  1.00  1.00  1.00 | +0.47  +0.53  +0.72 |  0.40 %
+  1     0.39     1.61   |  0.04  0.66  0.89  0.96  0.98  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.40  +0.83 |  0.07 %
+  2     0.70     1.30   |  0.02  0.50  0.79  0.94  0.99  0.99  1.00  1.00  1.00  1.00 | +0.27  +0.52  +0.77 |  0.18 %
+exp2:Afirst+Cfirst  (3 runs, trace-build k-block 1993 ticks)
+  part issued  deadline | landed share at +t k-block after issue                                     | 50%    90%    99%   | in flight at deadline
+       (k-blk) (+k-blk) | 0.125 0.250 0.375 0.500 0.625 0.750 0.875 1.000 1.250 1.500 |
+  0     0.00     1.00   |  0.00  0.01  0.22  0.34  0.74  0.84  0.88  0.89  0.96  0.98 | +0.59  +1.09  +1.84 | 10.57 %
+  1     0.48     1.52   |  0.40  0.50  0.78  0.80  0.84  0.91  0.92  0.95  0.97  0.97 | +0.30  +0.74  +nan |  2.50 %
+  2     0.87     1.13   |  0.14  0.75  0.85  0.88  0.93  0.94  0.94  0.95  0.96  0.98 | +0.22  +0.59  +nan |  4.64 %

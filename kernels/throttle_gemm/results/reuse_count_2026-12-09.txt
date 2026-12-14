@@ -1,0 +1,57 @@
+A / B reuse counts and reuse timing, tile 128x256x32, GPU 0 (188 SMs), 2026-12-09
+Counts follow from the grid: CTA (bx, by) reads A rows [128 bx, +128) x all K and B columns [256 by, +256) x all K.
+  A tile (128 x K) is read by the N/256 CTAs of its row, B tile (256 x K) by the M/128 CTAs of its column.
+  op       M,N,K              CTAs    A tiles x MB   reads per A tile   B tiles x MB   reads per B tile   loaded / unique (A, B)
+  oproj    8192,2048,2048       512   64 x 0.5       8   (reuse 7)       8 x 1.0       64 (reuse 63)      256 / 32 MB,    512 / 8 MB
+  down     8192,2048,8192       512   64 x 2.0       8   (reuse 7)       8 x 4.0       64 (reuse 63)      1024 / 128 MB,  2048 / 32 MB
+  upgate   8192,16384,2048     4096   64 x 0.5       64  (reuse 63)     64 x 1.0       64 (reuse 63)      2048 / 32 MB,   4096 / 64 MB
+  lmhead   8192,128256,2048   32064   64 x 0.5       501 (reuse 500)   501 x 1.0       64 (reuse 63)      16032 / 32 MB,  32064 / 501 MB
+Timing below: n0_bench --stagger 4082003 (C0 path, CTA start / end in %globaltimer), scripts/reuse_count.py.
+"gap" = time between consecutive CTAs that read the same tile; the same k-block chunk is re-read with that gap.
+
+M,N,K = 8192,2048,2048: grid 64 x 8 = 512 CTAs, 64 k-blocks per CTA, k-block 950 ns, CTA main loop 65.0 k-blocks, kernel 201 k-blocks
+  first wave: 188 CTAs start within 0.13 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 3
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 8 times (reused 7 times); bytes loaded 256 MB = 8 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.74, p90 67.67, max 68.5 | re-reads less than 1 k-block behind the previous reader: 61.4 % | re-reads while an earlier reader is still running: 71.4 %
+     readers of one tile come in 3 separate time groups (median; min 3, max 3); tile is in use for 201 k-blocks (median) of the kernel's 201
+  B (weight, col strip TN x K): 8 tiles x 1.000 MB = 8.0 MB; each tile read 64 times (reused 63 times); bytes loaded 512 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.00, p90 0.03, max 67.1 | re-reads less than 1 k-block behind the previous reader: 99.6 % | re-reads while an earlier reader is still running: 99.8 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 66 k-blocks (median) of the kernel's 201
+  between two reads of the same A chunk (median gap 0.7 k-blocks) the GPU loads about 3 MB of A+B and stores 0 MB of C
+M,N,K = 8192,2048,8192: grid 64 x 8 = 512 CTAs, 256 k-blocks per CTA, k-block 955 ns, CTA main loop 257.0 k-blocks, kernel 768 k-blocks
+  first wave: 188 CTAs start within 0.13 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 3
+  A (input,  row strip TM x K): 64 tiles x 2.000 MB = 128.0 MB; each tile read 8 times (reused 7 times); bytes loaded 1024 MB = 8 x unique
+     gap between consecutive reads of one tile, k-blocks: median 1.37, p90 259.56, max 260.2 | re-reads less than 1 k-block behind the previous reader: 37.5 % | re-reads while an earlier reader is still running: 88.6 %
+     readers of one tile come in 3 separate time groups (median; min 3, max 3); tile is in use for 766 k-blocks (median) of the kernel's 768
+  B (weight, col strip TN x K): 8 tiles x 4.000 MB = 32.0 MB; each tile read 64 times (reused 63 times); bytes loaded 2048 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.00, p90 0.03, max 259.0 | re-reads less than 1 k-block behind the previous reader: 99.6 % | re-reads while an earlier reader is still running: 99.8 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 259 k-blocks (median) of the kernel's 768
+  between two reads of the same A chunk (median gap 1.4 k-blocks) the GPU loads about 5 MB of A+B and stores 0 MB of C
+M,N,K = 8192,16384,2048: grid 64 x 64 = 4096 CTAs, 64 k-blocks per CTA, k-block 943 ns, CTA main loop 65.0 k-blocks, kernel 1511 k-blocks
+  first wave: 188 CTAs start within 0.14 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 30
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 64 times (reused 63 times); bytes loaded 2048 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 7.46, p90 66.39, max 70.7 | re-reads less than 1 k-block behind the previous reader: 11.0 % | re-reads while an earlier reader is still running: 89.8 %
+     readers of one tile come in 22 separate time groups (median; min 19, max 22); tile is in use for 1503 k-blocks (median) of the kernel's 1511
+  B (weight, col strip TN x K): 64 tiles x 1.000 MB = 64.0 MB; each tile read 64 times (reused 63 times); bytes loaded 4096 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.03, p90 0.41, max 69.1 | re-reads less than 1 k-block behind the previous reader: 96.9 % | re-reads while an earlier reader is still running: 100.0 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 71 k-blocks (median) of the kernel's 1511
+  between two reads of the same A chunk (median gap 7.5 k-blocks) the GPU loads about 30 MB of A+B and stores 1 MB of C
+M,N,K = 8192,128256,2048: grid 64 x 501 = 32064 CTAs, 64 k-blocks per CTA, k-block 923 ns, CTA main loop 65.0 k-blocks, kernel 11605 k-blocks
+  first wave: 188 CTAs start within 0.07 k-blocks; they cover B columns by = 0..2 and 64 of 64 A rows; start-time waves in the kernel: 333
+  A (input,  row strip TM x K): 64 tiles x 0.500 MB = 32.0 MB; each tile read 501 times (reused 500 times); bytes loaded 16032 MB = 501 x unique
+     gap between consecutive reads of one tile, k-blocks: median 22.50, p90 32.79, max 70.2 | re-reads less than 1 k-block behind the previous reader: 0.8 % | re-reads while an earlier reader is still running: 98.8 %
+     readers of one tile come in 52 separate time groups (median; min 50, max 55); tile is in use for 11592 k-blocks (median) of the kernel's 11605
+  B (weight, col strip TN x K): 501 tiles x 1.000 MB = 501.0 MB; each tile read 64 times (reused 63 times); bytes loaded 32064 MB = 64 x unique
+     gap between consecutive reads of one tile, k-blocks: median 0.21, p90 0.73, max 67.9 | re-reads less than 1 k-block behind the previous reader: 95.6 % | re-reads while an earlier reader is still running: 100.0 %
+     readers of one tile come in 1 separate time groups (median; min 1, max 2); tile is in use for 87 k-blocks (median) of the kernel's 11605
+  between two reads of the same A chunk (median gap 22.5 k-blocks) the GPU loads about 93 MB of A+B and stores 4 MB of C
+
+C (output): CTA (bx, by) stores C tile (bx, by) = 128 x 256 BF16 = 65,536 B once, in its epilogue, after its 64 (down: 256)
+k-blocks. beta = 0 (EpilogueOp::Params{1.0f, 0.0f}), so the epilogue does not read C. No other CTA touches the tile.
+  op       C tiles x KB      C total     writes per tile   reads per tile   reuse inside the kernel   C bytes per (A + B) bytes loaded
+  oproj       512 x 64        32 MB      1                 0                0                         32 / 768 MB     = 4.2 %
+  down        512 x 64        32 MB      1                 0                0                         32 / 3072 MB    = 1.0 %
+  upgate     4096 x 64       256 MB      1                 0                0                         256 / 6144 MB   = 4.2 %
+  lmhead    32064 x 64      2004 MB      1                 0                0                         2004 / 48096 MB = 4.2 %
+Per wave of 188 CTAs: 12.0 MB of C stored at the end of the wave, against 188 x 64 x 24,576 B = 282 MB of A + B loaded
+(down: 1128 MB). Reuse summary: A = N/256 - 1, B = M/128 - 1 = 63, C = 0.

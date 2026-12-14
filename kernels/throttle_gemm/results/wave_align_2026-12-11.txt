@@ -1,0 +1,68 @@
+# test/scope_wave_align, up+gate 8192x16384x2048, GPU 0, default clock (about 2272 MHz while running), build_n1/n1_bench
+# commands: PAUSE_SEC=1 test/scope_wave_align/run_all.sh align ; ... clock (200 launches each) ; RUNS=100 ... single
+
+## align
+=== as_is ===
+ph_4000000.bin: 4096 CTAs, kernel 1315.2 us, CTA time median 56.54 us (max 61.66), 2064.5 cycles per k-block, k-block 908.7 ns
+ wave    n   first start (us)  spread (ns)      R
+    0  188              0.00           96  0.986
+    1  188             60.86         2016  0.223
+    2  188            123.17         5408  0.190
+    3  188            184.32         8160  0.258
+    4  188            243.90        12160  0.338
+    5  188            303.55        13440  0.061
+   10  188            596.86        19104  0.051
+   15  188            889.12        21760  0.048
+   20  188           1181.34        23584  0.033
+   21  148           1239.49        20160  0.183
+R: wave 0 0.986, later waves mean 0.124 (min 0.033, max 0.338); random about 0.065
+=== scatter_1kb ===
+ph_7000000.bin: 4096 CTAs, kernel 1315.6 us, CTA time median 56.62 us (max 61.98), 2064.5 cycles per k-block, k-block 908.7 ns
+ wave    n   first start (us)  spread (ns)      R
+    0  188              0.00          928  0.027
+    1  188             60.26         2944  0.154
+    2  188            122.43         4608  0.226
+    3  188            183.58         8000  0.261
+    4  188            243.17        10912  0.153
+    5  188            302.24        13600  0.309
+   10  188            595.58        19168  0.176
+   15  188            887.33        23936  0.057
+   20  188           1178.40        26880  0.076
+   21  148           1236.38        23424  0.148
+R: wave 0 0.027, later waves mean 0.175 (min 0.029, max 0.348); random about 0.065
+=== ab_blocks ===
+ph_9000000.bin: 4096 CTAs, kernel 1652.1 us, CTA time median 56.00 us (max 59.04), 2070.5 cycles per k-block, k-block 911.3 ns
+ wave    n   first start (us)  spread (ns)      R
+    0  188              0.00            0  1.000
+    1  188             76.00            0  1.000
+    2  188            152.00            0  1.000
+    3  188            228.00            0  1.000
+    4  188            304.03          896  0.037
+    5  188            380.03          864  0.028
+   10  188            760.00            0  1.000
+   15  188           1140.00          896  0.019
+   20  188           1520.03          896  0.039
+   21  148           1596.03          896  0.039
+late: 0 CTAs missed their grid instant, 22 grid instants used for 22 waves (grid period is long enough)
+R: wave 0 1.000, later waves mean 0.538 (min 0.019, max 1.000); random about 0.065
+R by block of 4 waves: even blocks 1.000, odd blocks 0.031   cycles per k-block: even 2070.0, odd 2070.2
+
+## clock
+=== as_is ===
+test/scope_wave_align/as_is/logs/20261211_033002/ft.bin: 198 of 200 launches used, idle 2288 MHz
+  after start (us): 0-10: 2231  10-20: 2251  20-40: 2149  40-80: 2044  80-160: 2163  160-400: 2205  400-1200: 2245   (se up to 0.5)
+=== scatter_1kb ===
+test/scope_wave_align/scatter_1kb/logs/20261211_033019/ft.bin: 196 of 200 launches used, idle 2288 MHz
+  after start (us): 0-10: 2225  10-20: 2252  20-40: 2148  40-80: 2043  80-160: 2162  160-400: 2204  400-1200: 2244   (se up to 0.5)
+=== ab_blocks ===
+test/scope_wave_align/ab_blocks/logs/20261211_033037/ft.bin: 195 of 200 launches used, idle 2288 MHz
+  after start (us): 0-10: 2291  10-20: 2287  20-40: 2283  40-80: 2252  80-160: 2159  160-400: 2227  400-1200: 2245   (se up to 3.2)
+  170 launches on the grid; clock per wave: 2197 2208 2248 2262 2264 2265 2267 2267 2267 2267 2267 2267 2266 2267 2267 2266 2266 2267 2267 2266
+  clock per block of 4 waves: [0] 2228.9  [1] 2266.1  [2] 2267.2  [3] 2266.5  [4] 2266.4
+  odd blocks (scattered in the A/B kernel) - even blocks (aligned), block 0 left out: -0.55 +- 0.12 MHz
+
+## single
+SINGLE (isolated launches): TFLOPS max/mean/median/min, clock before launch (MHz), power (W), temp (C)
+upgate as_is        PASS max=416.0 mean=390.7 median=387.1 min=385.1  rel(median)=1.000 rel(mean)=1.000  clk=2304 P=166 T=44  runs=100
+upgate scatter_1kb  PASS max=416.0 mean=408.6 median=413.0 min=385.4  rel(median)=1.067 rel(mean)=1.046  clk=2395 P=160 T=45  runs=100
+upgate ab_blocks    PASS max=326.3 mean=314.4 median=313.3 min=311.4  rel(median)=0.809 rel(mean)=0.805  clk=2395 P=150 T=45  runs=100
