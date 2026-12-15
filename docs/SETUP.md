@@ -97,6 +97,10 @@ GPUS='"device=2"' NAME=easyhyum-megatron-gemm-g2 scripts/run.sh  # 다른 GPU를
 - `Megatron-LM/`, `kernels/`, `experiments/`는 호스트의 repo가 그대로 연결된다. 수정과 git 작업은 호스트에서 한다.
 - 컨테이너 안에서는 고른 GPU가 `cuda:0`으로 보인다.
 - 데이터와 체크포인트는 repo 밖의 `~/megatron/data`, `~/megatron/checkpoints`에 둔다.
+- Hugging Face 모델은 개인 `~/.cache/huggingface`가 아니라 서버 공용 폴더 `/data/models`에 받는다.
+  `scripts/run.sh`가 이 폴더를 컨테이너의 같은 경로에 마운트하고 `HF_HUB_CACHE=/data/models`를 설정한다 (다른 폴더는 `MODEL_DIR=...`).
+  로그인 토큰은 공용 폴더에 쓰이지 않도록 `~/.cache/huggingface`에 그대로 둔다.
+  이미 만든 컨테이너에는 적용되지 않으므로 `docker rm <이름>` 후 다시 실행한다.
 - GPU나 마운트를 바꾸려면 `docker rm easyhyum-megatron-gemm`로 지우고 다시 만든다.
 
 ## 5. 컨테이너 안에서 초기 설정
