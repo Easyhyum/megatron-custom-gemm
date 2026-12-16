@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Persistent dev container for Megatron-LM + custom GEMM kernels.
 #  - First run creates the container; later runs re-attach (built kernels survive).
-#  - Megatron-LM (submodule) and kernels/ are bind-mounted from this repo, so all
-#    source changes stay under git on the host. Data/checkpoints live outside the repo.
+#  - The whole repo is bind-mounted at /workspace, so all source changes stay under git on
+#    the host. Data/checkpoints live outside the repo and are mounted over data/ and checkpoints/.
 #  - Hugging Face models are stored in the shared /data/models (MODEL_DIR), same path inside the container.
 #
 # Usage: scripts/run.sh                       # GPUs 0 and 1 (default)
 #        GPUS='"device=1"' NAME=easyhyum-megatron-gemm-g1 scripts/run.sh
 # GPU index = host nvidia-smi index; inside the container the chosen GPUs are numbered from cuda:0.
 #
-# Claude Code: conversations of this repo are shared with the host in both directions. The repo is
-# also mounted at its host path (the start directory), because Claude files conversations by
-# directory: run claude there, not in /workspace. Do not open one conversation on both sides at once.
+# Claude Code: conversations of this repo are shared with the host in both directions. Claude files
+# conversations by directory, so the repo is also mounted at its host path (the start directory), and
+# conversations started in /workspace go to the same shared folder.
+# Do not open one conversation on both sides at once.
 # To change GPUs or mounts, remove the container first: docker rm easyhyum-megatron-gemm
 set -euo pipefail
 
@@ -42,12 +43,11 @@ if [ ! -d "$MODEL_DIR" ] || [ ! -w "$MODEL_DIR" ]; then
   exit 1
 fi
 EXTRA=()
-# repo metadata, so git works inside the container (Megatron-LM is a submodule: its gitdir is ../.git/modules)
-EXTRA+=(-v "$REPO_ROOT/.git":/workspace/.git)
-mkdir -p "$CLAUDE_DIR/.claude/projects/$CLAUDE_KEY" "$HOST_PROJECT_DIR"
+mkdir -p "$CLAUDE_DIR/.claude/projects/$CLAUDE_KEY" "$CLAUDE_DIR/.claude/projects/-workspace" "$HOST_PROJECT_DIR"
 chmod 700 "$CLAUDE_DIR/.claude"  # holds the login credentials
 EXTRA+=(-v "$CLAUDE_DIR/.claude":/root/.claude -e CLAUDE_CONFIG_DIR=/root/.claude)
 EXTRA+=(-v "$HOST_PROJECT_DIR":"/root/.claude/projects/$CLAUDE_KEY")
+EXTRA+=(-v "$HOST_PROJECT_DIR":/root/.claude/projects/-workspace)
 EXTRA+=(-v "$REPO_ROOT":"$REPO_ROOT" -w "$REPO_ROOT")
 # The container runs as root and Claude writes conversations with mode 600, so the host user could
 # not read them. Hand new files back to the host user every few seconds while the container runs.
@@ -72,9 +72,7 @@ docker run --gpus "$GPUS" -it \
   --ipc=host \
   --ulimit memlock=-1 --ulimit stack=67108864 \
   --cap-add SYS_ADMIN \
-  -v "$REPO_ROOT/Megatron-LM":/workspace/Megatron-LM \
-  -v "$REPO_ROOT/kernels":/workspace/kernels \
-  -v "$REPO_ROOT/experiments":/workspace/experiments \
+  -v "$REPO_ROOT":/workspace \
   -v "$DATA_DIR":/workspace/data \
   -v "$CKPT_DIR":/workspace/checkpoints \
   -v "$HOME/.cache/huggingface":/root/.cache/huggingface \
