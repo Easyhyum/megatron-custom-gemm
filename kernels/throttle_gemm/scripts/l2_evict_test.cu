@@ -21,14 +21,16 @@ template <int H> __global__ void wr(uint4* w, size_t n) {
     else asm volatile("st.global.L2::cache_hint.v4.b32 [%0], {%1, %1, %1, %1}, %2;" :: "l"(w + i), "r"(x), "l"(pol) : "memory");
   }
 }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main() {
+  const int sms = num_sms();
   const size_t MB = 1 << 20; uint4 *R, *W; unsigned* o;
   cudaMalloc(&R, 64 * MB); cudaMalloc(&W, 2048 * MB); cudaMalloc(&o, 64); cudaMemset(R, 1, 64 * MB);
   cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
-  auto read_ms = [&](size_t rmb) { cudaEventRecord(e0); rd<<<188, 256>>>(R, rmb * MB / 16, o); cudaEventRecord(e1); cudaEventSynchronize(e1); float ms; cudaEventElapsedTime(&ms, e0, e1); return ms; };
+  auto read_ms = [&](size_t rmb) { cudaEventRecord(e0); rd<<<sms, 256>>>(R, rmb * MB / 16, o); cudaEventRecord(e1); cudaEventSynchronize(e1); float ms; cudaEventElapsedTime(&ms, e0, e1); return ms; };
   auto write = [&](int h, size_t wmb) {
     if (!wmb) return; size_t n = wmb * MB / 16;
-    if (h == 0) wr<0><<<188, 256>>>(W, n); if (h == 1) wr<1><<<188, 256>>>(W, n); if (h == 2) wr<2><<<188, 256>>>(W, n); if (h == 3) wr<3><<<188, 256>>>(W, n);
+    if (h == 0) wr<0><<<sms, 256>>>(W, n); if (h == 1) wr<1><<<sms, 256>>>(W, n); if (h == 2) wr<2><<<sms, 256>>>(W, n); if (h == 3) wr<3><<<sms, 256>>>(W, n);
     cudaDeviceSynchronize();
   };
   const char* nm[] = {"stock store", "evict_first", "evict_last", "evict_normal"};

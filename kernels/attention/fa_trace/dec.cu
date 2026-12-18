@@ -24,11 +24,12 @@ template<class F> static double timeit(F f, int n) { std::vector<double> v;
 template<bool Split> static void launch(dim3 g, Flash_fwd_params& P) {
   auto k = &flash_fwd_splitkv_kernel<DT, false, false, false, false, true, false, Split, true>;
   cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, DT::kSmemSize); k<<<g, DT::kNThreads, DT::kSmemSize>>>(P); }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main(int argc, char** argv) {
   int B = atoi(argv[1]), S = atoi(argv[2]), H = 16, D = 128; const char* out = argc > 3 ? argv[3] : nullptr;
   size_t n = (size_t)B * S * H * D, n1 = (size_t)B * H * D; void *kc, *vc, *q, *kn, *vn, *o; float *lse, *lsea, *oa; int* sl;
   cudaMalloc(&kc, n * 2); cudaMalloc(&vc, n * 2); for (void** p : {&q, &kn, &vn, &o}) cudaMalloc(p, n1 * 2);
-  int ns = num_splits_heuristic(B * H, 188 * 2, (S + 127) / 128, 128);
+  int ns = num_splits_heuristic(B * H, num_sms() * 2, (S + 127) / 128, 128);
   cudaMalloc(&lse, B * H * 4); cudaMalloc(&lsea, (size_t)ns * B * H * 4); cudaMalloc(&oa, (size_t)ns * B * H * D * 4); cudaMalloc(&sl, B * 4);
   { std::vector<__nv_bfloat16> h(1 << 24); unsigned x = 1; for (auto& e : h) { x = x * 1664525u + 1013904223u; e = __float2bfloat16(((x >> 8) & 0xffff) / 65536.f - 0.5f); }
     for (void* p : {kc, vc}) for (size_t off = 0; off < n; off += h.size()) cudaMemcpy((char*)p + off * 2, h.data(), std::min(h.size(), n - off) * 2, cudaMemcpyHostToDevice);

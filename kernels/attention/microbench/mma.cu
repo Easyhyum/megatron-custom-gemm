@@ -15,6 +15,7 @@ __global__ void k(unsigned long long* out, int iters, unsigned seed){
   long long t1=clock64(); float s=0; for(int i=0;i<16;i++)s+=c[i][0];
   if(threadIdx.x==0 && blockIdx.x==0) {out[0]=t1-t0; out[1]=(unsigned long long)s;}
 }
-int main(int argc,char**argv){int warps=atoi(argv[1]); unsigned long long*o; cudaMallocManaged(&o,16); int iters=2000;
-  for(int r=0;r<3;r++){k<<<188,warps*32>>>(o,iters,0); cudaDeviceSynchronize();}
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
+int main(int argc,char**argv){int warps=atoi(argv[1]); int sms=num_sms(); unsigned long long*o; cudaMallocManaged(&o,16); int iters=2000;
+  for(int r=0;r<3;r++){k<<<sms,warps*32>>>(o,iters,0); cudaDeviceSynchronize();}
   printf("warps/SM=%d  %.2f cyc per mma per warp\n",warps,(double)o[0]/(iters*16.0));}

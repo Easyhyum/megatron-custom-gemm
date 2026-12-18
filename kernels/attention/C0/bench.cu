@@ -1,7 +1,7 @@
 // C0 benchmark: times one flash_attn 2.7.4 attention launch (training forward, training backward or decode step) and
 // prints a checksum of the output. The same file is compiled twice: against the original sources (bench_base) and
 // against C0/src (bench_c0). Setup code is the same as spike_check/spike.cu.
-//   bench <fwd|bwd|dec> <B> <S> [--reps 50] [--layers 8] [--mem-gb 40]
+//   bench <fwd|bwd|dec> <B> <S> [--reps 50] [--layers 8] [--mem-gb 90% of GPU memory]
 #include "flash_fwd_launch_template.h"
 #include "flash_bwd_launch_template.h"
 #include <chrono>
@@ -37,9 +37,10 @@ static int num_splits_heuristic(int bhm, int num_SMs, int num_n_blocks, int max_
 template<bool Split> static void launch_dec(dim3 g, Flash_fwd_params& P) {
   auto k = &flash_fwd_splitkv_kernel<DT, false, false, false, false, true, false, Split, true>;
   cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, DT::kSmemSize); k<<<g, DT::kNThreads, DT::kSmemSize>>>(P); }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main(int argc, char** argv) {
-  if (argc < 4) { printf("usage: bench <fwd|bwd|dec> <B> <S> [--reps 50] [--layers 8] [--mem-gb 40]\n"); return 1; }
-  std::string kind = argv[1]; int B = atoi(argv[2]), S = atoi(argv[3]); double mem_gb = 40; int layers = 8, reps = 50;
+  if (argc < 4) { printf("usage: bench <fwd|bwd|dec> <B> <S> [--reps 50] [--layers 8] [--mem-gb 90% of GPU memory]\n"); return 1; }
+  std::string kind = argv[1]; int B = atoi(argv[2]), S = atoi(argv[3]); double mem_gb = 0; int layers = 8, reps = 50;
   for (int i = 4; i + 1 < argc; i += 2) { std::string a = argv[i]; double v = atof(argv[i + 1]);
     if (a == "--reps") reps = (int)v; else if (a == "--layers") layers = (int)v; else if (a == "--mem-gb") mem_gb = v;
     else { printf("unknown option %s\n", a.c_str()); return 1; } }
@@ -69,8 +70,9 @@ int main(int argc, char** argv) {
     else { steps.push_back([=, &P] { flash_bwd_dot_do_o_kernel<true, BT><<<gm, BT::kNThreads, 0>>>(P); kb<<<gm, BT::kNThreads, BT::kSmemSize1colblock>>>(P); kc<<<gm, BT::kNThreads, BT::kSmemdQSize>>>(P, 1); });
            desc = "training backward: dot_do_o + flash_bwd_dq_dk_dv_loop_seqk_parallel_kernel + convert_dq"; }
   } else if (kind == "dec") {
+    if (mem_gb <= 0) { size_t fr = 0, tot = 0; CK(cudaMemGetInfo(&fr, &tot)); mem_gb = 0.9 * tot / 1e9; }   // default: 90 % of this GPU's memory
     double per_layer = n * 4.0 / 1e9; nl = std::max(1, std::min(layers, (int)(mem_gb / per_layer)));
-    int ns = num_splits_heuristic(B * H, 188 * 2, (S + 127) / 128, 128); size_t n1 = (size_t)B * H * D;
+    int ns = num_splits_heuristic(B * H, num_sms() * 2, (S + 127) / 128, 128); size_t n1 = (size_t)B * H * D;
     void *q = rnd_alloc(n1), *kn = rnd_alloc(n1), *vn = rnd_alloc(n1), *o; float *lse, *lsea, *oa; int* sl;
     CK(cudaMalloc(&o, n1 * 2)); CK(cudaMalloc(&lse, B * H * 4)); CK(cudaMalloc(&lsea, (size_t)ns * B * H * 4)); CK(cudaMalloc(&oa, (size_t)ns * B * H * D * 4)); CK(cudaMalloc(&sl, B * 4));
     { std::vector<int> s(B, S - 1); CK(cudaMemcpy(sl, s.data(), B * 4, cudaMemcpyHostToDevice)); }

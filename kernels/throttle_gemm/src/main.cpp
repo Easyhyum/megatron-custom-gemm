@@ -54,6 +54,10 @@ struct Args {
 #endif
   int stagger = TG_DEFAULT_STAGGER;   // gemm mode: time staggering of the G2S copies
   double sustain_sec = 0;      // gemm mode: continuous run with a per-second clock/power/throughput trace
+  double burst_ms = 0, gap_ms = 2000, burst_sec = 20;   // gemm mode: on/off bursts for the oscilloscope (0 = off)
+  int burst_launches = 0;      // bursts: exactly this many launches per burst instead of burst_ms (1 = isolated single launches)
+  std::string launch_log;      // bursts: file with the time of every launch (B / G / E lines)
+  bool cublas = false;         // bursts: run cuBLAS instead of the CUTLASS-based kernel (baseline)
   int iters = 50, warmup = 5;
   bool check = false;
   std::string csv;
@@ -101,6 +105,10 @@ void usage() {
       "                           gemm mode: L2 eviction priority hint on the stores of C (default off = stock store)\n"
       "  --dump-threads           gemm mode: print slot and global coordinates of every thread, then exit\n"
       "  --iters 50 --warmup 5\n"
+      "  --burst-ms B             gemm mode, oscilloscope pattern: 3 s idle, then launches back to back for B ms and\n"
+      "                           idle for --gap-ms G (2000), repeated for --burst-sec S (20). --launch-log FILE gets\n"
+      "                           the time of every launch; --cublas runs cuBLAS instead of the kernel (baseline)\n"
+      "  --burst-launches N       bursts of exactly N launches instead of --burst-ms (1 = isolated single launches)\n"
       "  --check                  g2s: verify SMEM contents; gemm: compare with cuBLAS (rel err <= 1e-2)\n"
       "  --csv out.csv            append one result row\n"
       "  --power-sec S            seconds of repeated launches for NVML power (default 2, 0 = off)");
@@ -159,6 +167,12 @@ Args parse(int argc, char** argv) {
     else if (f == "--g2s-perm-ops") { const std::string v = val(); a.perm_ops = v == "a" ? 1 : v == "b" ? 2 : 3; }
     else if (f == "--stagger") a.stagger = std::stoi(val());
     else if (f == "--sustain-sec") a.sustain_sec = std::stod(val());
+    else if (f == "--burst-ms") a.burst_ms = std::stod(val());
+    else if (f == "--gap-ms") a.gap_ms = std::stod(val());
+    else if (f == "--burst-launches") a.burst_launches = std::stoi(val());
+    else if (f == "--burst-sec") a.burst_sec = std::stod(val());
+    else if (f == "--launch-log") a.launch_log = val();
+    else if (f == "--cublas") a.cublas = true;
     else if (f == "--iters") a.iters = std::stoi(val());
     else if (f == "--warmup") a.warmup = std::stoi(val());
     else if (f == "--check") a.check = true;
@@ -314,6 +328,65 @@ void sustain(const Args& a, Launch&& launch, double flops) {
   run = false;
   th.join();
   if (ok) nvmlShutdown();
+}
+
+// ---- on/off bursts for the oscilloscope ---------------------------------------------------------
+// 3 s idle, then: launches back to back for burst_ms (at least 2 s when the NVML power matters, it needs about 1.4 s
+// to level), idle for gap_ms. Launch log: "B <burst> <unix time of its start, s>" is written and flushed when the burst
+// starts (a scope capture is timed on it; "P <unix time>" announces burst 0 three seconds ahead); after the burst "G <burst> <us from the burst start> <launches>", one line
+// per synchronisation (host time at which that group of launches had finished), and "E <burst> <ON ms>".
+template <class Launch>
+void bursts(const Args& a, Launch&& launch, double flops, const char* what) {
+  auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+  for (int i = 0; i < 8; ++i) launch();
+  CUDA_OK(cudaDeviceSynchronize());
+  const double c0 = now();
+  for (int i = 0; i < 16; ++i) launch();
+  CUDA_OK(cudaDeviceSynchronize());
+  const double one_us = (now() - c0) * 1e6 / 16;
+  const int q = a.burst_launches > 0 ? a.burst_launches : std::max(1, std::min(256, int(1000.0 / one_us)));   // about 1 ms of work per synchronisation
+  FILE* lf = a.launch_log.empty() ? nullptr : std::fopen(a.launch_log.c_str(), "w");
+  std::printf("BURST %s: one launch %.1f us = %.1f TFLOPS, %d launches per synchronisation; %.0f ms on / %.0f ms off for %.0f s; GPU idle for 3 s first\n",
+              what, one_us, flops / one_us / 1e6, q, a.burst_ms, a.gap_ms, a.burst_sec);
+  std::fflush(stdout);
+  {  // "P <unix time>": planned start of burst 0, announced 3 s ahead so that a capture can be timed on the very first burst
+    const auto start = std::chrono::system_clock::now() + std::chrono::seconds(3);
+    if (lf) { std::fprintf(lf, "P %.6f\n", std::chrono::duration<double>(start.time_since_epoch()).count()); std::fflush(lf); }
+    std::this_thread::sleep_until(start);
+  }
+  std::vector<double> gend, tf, us;
+  long nb = 0;
+  const double tend = now() + a.burst_sec;
+  while (now() < tend) {
+    gend.clear();
+    if (lf) {
+      std::fprintf(lf, "B %ld %.6f\n", nb, std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+      std::fflush(lf);
+    }
+    const double b0 = now();
+    long n = 0;
+    do {
+      for (int i = 0; i < q; ++i) launch();
+      CUDA_OK(cudaDeviceSynchronize());
+      n += q;
+      gend.push_back((now() - b0) * 1e6);
+    } while (a.burst_launches <= 0 && (now() - b0) * 1e3 < a.burst_ms);
+    const double on = now() - b0;
+    tf.push_back(flops * n / on / 1e12); us.push_back(on * 1e6 / n);
+    std::printf("BURST,%ld,%.1f ms,%ld launches,%.1f us per launch,%.1f TFLOPS\n", nb, on * 1e3, n, on * 1e6 / n, tf.back());
+    std::fflush(stdout);
+    if (lf) {
+      for (double g : gend) std::fprintf(lf, "G %ld %.1f %d\n", nb, g, q);
+      std::fprintf(lf, "E %ld %.3f\n", nb, on * 1e3);
+      std::fflush(lf);
+    }
+    ++nb;
+    if (a.gap_ms > 0) std::this_thread::sleep_for(std::chrono::microseconds(long(a.gap_ms * 1000)));
+  }
+  if (lf) std::fclose(lf);
+  std::sort(tf.begin(), tf.end()); std::sort(us.begin(), us.end());
+  std::printf("BURST_SUMMARY kernel=%s bursts=%ld median=%.1f min=%.1f max=%.1f TFLOPS  launch_us=%.1f\n", what, nb,
+              tf[tf.size() / 2], tf.front(), tf.back(), us[us.size() / 2]);
 }
 
 // ---- isolated launches: warm-up, then N launches, each after an idle period ------------------
@@ -859,6 +932,21 @@ int run_gemm(const Args& a) {
     cudaEventDestroy(e0); cudaEventDestroy(e1);
     cudaStreamDestroy(sm); cudaStreamDestroy(sg);
     cudaFree(dmon); cudaFree(dt0);
+  }
+  if (a.burst_ms > 0 || a.burst_launches > 0) {
+    if (a.cublas) {   // baseline: the same product with cuBLAS (see --check for the argument order)
+      cublasHandle_t h;
+      if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) die("cublasCreate failed");
+      const float one = 1.f, zero = 0.f;
+      auto cb = [&] {
+        cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, int(a.n), int(a.m), int(a.k), &one, db, CUDA_R_16BF, int(a.k), da,
+                     CUDA_R_16BF, int(a.k), &zero, dc, CUDA_R_16BF, int(a.n), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+      };
+      bursts(a, cb, flops, "cuBLAS");
+      cublasDestroy(h);
+    } else {
+      bursts(a, launch, flops, a.stagger == 0 ? "CUTLASS" : ("stagger" + std::to_string(a.stagger)).c_str());
+    }
   }
   if (a.single_runs > 0) single_runs(a, launch, flops);
   if (a.sustain_sec > 0) sustain(a, launch, flops);

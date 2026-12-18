@@ -1,0 +1,21 @@
+# kernels/gpus: measurement results per GPU.
+# Tracked: figures (*.png), summaries (*.md, *.html, summary.csv, summary.json) and code / settings (*.sh, *.py, README).
+# Not tracked: the detailed data behind them. It is large (scope records alone are about 3 MB each) and the figures are
+# drawn from it, so re-drawing a figure needs the data on the machine that measured it.
+
+# the repository-level .gitignore drops every results/ folder; here those folders hold the figures
+!results/
+!results/**
+
+# oscilloscope records, NVML logs, bench logs, launch logs, per-capture numbers
+*.npz
+*.bin
+*.csv
+*.log
+*.txt
+*.json
+*.lock
+
+# small tables over a whole run are kept
+!summary.csv
+!summary.json

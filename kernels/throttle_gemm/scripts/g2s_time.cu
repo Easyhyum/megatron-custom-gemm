@@ -25,7 +25,8 @@
 #define LD4(r0, r1, r2, r3, addr) asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];" \
   : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(addr))
 
-constexpr int kSMs = 188, kWarps = 8, kInstr = 6;          // cp.async per thread per stage
+static int kSMs = 0;                                       // SM count of the GPU in use, set in main (host only; the kernel reads p.sms)
+constexpr int kWarps = 8, kInstr = 6;          // cp.async per thread per stage
 constexpr unsigned kStageBytes = 24576, kStages = 4;
 constexpr unsigned kRows = 384;                             // 64 B source rows per stage
 constexpr unsigned kBarBytes = kWarps * kStages * kInstr * 8;
@@ -44,6 +45,7 @@ struct P {
                               // G2S 2: idle cycles per stage
   unsigned period;            // the same source line comes back every `period` iterations; pitch = 64 * period
   unsigned zero;
+  int sms;                    // SM count (kSMs): offset of the second half of out
 };
 
 __device__ __forceinline__ unsigned long long clk() {
@@ -183,8 +185,8 @@ __global__ void k(P p) {
   __syncthreads();
   float s = 0; for (int j = 0; j < 32; ++j) for (int i = 0; i < 4; ++i) s += d[j][i];
   if (lane0) p.out[blockIdx.x * kWarps + warp] = TRACE == kIssue ? issue_cyc : t1 - t0;
-  if (lane0 && TRACE == kIssue) p.out[(kSMs + blockIdx.x) * kWarps + warp] = wait_cyc;
-  p.out[kSMs * kWarps + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s) + chk;
+  if (lane0 && TRACE == kIssue) p.out[(p.sms + blockIdx.x) * kWarps + warp] = wait_cyc;
+  p.out[p.sms * kWarps + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s) + chk;
 }
 
 struct Bufs { unsigned char* src; unsigned long long* out; unsigned* lat; };
@@ -195,7 +197,7 @@ static double median(std::vector<double> c) { std::sort(c.begin(), c.end()); ret
 // returns the median cycles per stage; dcyc: poll spacing of the trace without load
 template <int LOAD, int G2S, int DEPTH, int TRACE>
 double run(const char* name, const Bufs& bf, unsigned period, int grid = kSMs, unsigned dcyc = 0) {
-  P p{bf.src, bf.out, bf.lat, kIters, dcyc, period, 0};
+  P p{bf.src, bf.out, bf.lat, kIters, dcyc, period, 0, kSMs};
   cudaFuncSetAttribute(k<LOAD, G2S, DEPTH, TRACE>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem);
   cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
   float ms = 0;
@@ -264,13 +266,14 @@ double run(const char* name, const Bufs& bf, unsigned period, int grid = kSMs, u
 
 int main(int argc, char** argv) {
   if (argc > 1) cudaSetDevice(std::atoi(argv[1]));
+  { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp dp; cudaGetDeviceProperties(&dp, dev); kSMs = dp.multiProcessorCount; std::printf("GPU: %s, SMs=%d\n", dp.name, kSMs); }
   Bufs bf{};
   const size_t src_bytes = size_t(kSMs) * kRows * 64 * 256;
   if (cudaMalloc(&bf.src, src_bytes) != cudaSuccess) { std::puts("cudaMalloc failed"); return 1; }
   cudaMalloc(&bf.out, 2 * kSMs * kWarps * 8 + 64 * 8);
   cudaMalloc(&bf.lat, size_t(kSMs) * kWarps * kIters * 4);
   cudaMemset(bf.src, 0x3f, src_bytes);
-  // the same source line comes back every `period` stages: footprint 188 x 384 rows x 64 B x period
+  // the same source line comes back every `period` stages: footprint kSMs x 384 rows x 64 B x period
   const unsigned hot = 4, cold = 256;                         // 18 MB and 1.18 GB
 
   std::puts("== 1. G2S alone (cycles per stage of 24,576 B; median over CTA x warp) ==");

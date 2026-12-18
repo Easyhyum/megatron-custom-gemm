@@ -20,7 +20,7 @@ __global__ void k(unsigned long long* out, int iters, unsigned seed) {
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t1));
   float s = 0; for (int j = 0; j < NACC; ++j) for (int i = 0; i < 4; ++i) s += d[j][i];
   if (threadIdx.x % 32 == 0) out[blockIdx.x * 8 + threadIdx.x / 32] = (t1 - t0);
-  out[188 * 8 + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s);
+  out[gridDim.x * 8 + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s);
 }
 template <int NACC> void run(int grid, int warps, unsigned long long* d) {
   const int iters = 200000 / NACC;
@@ -35,7 +35,8 @@ template <int NACC> void run(int grid, int warps, unsigned long long* d) {
   std::printf("acc=%2d grid=%3d warps=%d: %.2f cycles per mma per warp (min %.2f max %.2f), %.2f ns wall per mma per warp, SM rate %.2f ns per mma -> %.2f TFLOPS/SM\n",
               NACC, grid, warps, c[c.size() / 2], c.front(), c.back(), ms * 1e6 / n, ms * 1e6 / n / warps, 4096.0 * warps / (ms * 1e6 / n) / 1e3);
 }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main() {
-  unsigned long long* d; cudaMalloc(&d, 188 * 64 + 1024);
-  for (int grid : {1, 188}) for (int w : {1, 2, 4, 8}) { run<1>(grid, w, d); run<8>(grid, w, d); run<32>(grid, w, d); }
+  unsigned long long* d; const int sms = num_sms(); cudaMalloc(&d, sms * 64 + 1024);
+  for (int grid : {1, sms}) for (int w : {1, 2, 4, 8}) { run<1>(grid, w, d); run<8>(grid, w, d); run<32>(grid, w, d); }
 }

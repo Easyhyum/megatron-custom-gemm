@@ -27,10 +27,11 @@ template<int MODE> __global__ void k(unsigned long long* out, int iters, const f
   long long t1=clock64(); float r=sum; for(int i=0;i<32;i++)r+=c[i][0];
   if(threadIdx.x==0 && blockIdx.x==0) {out[0]=t1-t0;} if(r==12345.f) out[1]=1;
 }
-int main(int argc,char**argv){int warps=atoi(argv[1]); unsigned long long*o; float* in; cudaMallocManaged(&o,16); cudaMallocManaged(&in,64*4);
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
+int main(int argc,char**argv){int warps=atoi(argv[1]); int sms=num_sms(); unsigned long long*o; float* in; cudaMallocManaged(&o,16); cudaMallocManaged(&in,64*4);
   for(int i=0;i<64;i++)in[i]=0.001f*i; int iters=2000; double r[4];
   for(int m=0;m<4;m++){ for(int rep=0;rep<3;rep++){
-      if(m==0)k<0><<<188,warps*32>>>(o,iters,in); if(m==1)k<1><<<188,warps*32>>>(o,iters,in);
-      if(m==2)k<2><<<188,warps*32>>>(o,iters,in); if(m==3)k<3><<<188,warps*32>>>(o,iters,in); cudaDeviceSynchronize();}
+      if(m==0)k<0><<<sms,warps*32>>>(o,iters,in); if(m==1)k<1><<<sms,warps*32>>>(o,iters,in);
+      if(m==2)k<2><<<sms,warps*32>>>(o,iters,in); if(m==3)k<3><<<sms,warps*32>>>(o,iters,in); cudaDeviceSynchronize();}
     r[m]=(double)o[0]/iters; }
   printf("warps/SM=%d  cycles per k-step: 32 mma %.0f | 16 exp2 %.0f | back to back %.0f | interleaved %.0f\n",warps,r[0],r[1],r[2],r[3]);}

@@ -2,18 +2,19 @@
 """Alignment of the SMs in every wave, from a ph_<stagger>.bin of n1_bench (phase codes 4, 6, 7, 8).
 Record per CTA: start (ns, %globaltimer), clock64 at the end of k-blocks 16 and 48, end (ns).
 
-usage: wave_align.py ph.bin [--mhz F | --kblock-ns P] [--grid-us G [--block N]] [--sms 188]
+usage: wave_align.py ph.bin --sms N [--mhz F | --kblock-ns P] [--grid-us G [--block N]]
+--sms is the SM count of the GPU that produced the file (the SMs= value in the bench log; 188 on RTX PRO 6000 Blackwell, 170 on RTX 5090).
 
 R = | mean over the CTAs of a wave of exp(2 pi i * start / k-block period) |
-    1 = every SM is at the same point of its k-block at the same time, about 0.886 / sqrt(n) = 0.065 for 188 random SMs.
+    1 = every SM is at the same point of its k-block at the same time, about 0.886 / sqrt(n) for n random SMs (0.065 for 188).
 The k-block period in ns comes from --kblock-ns, or from the measured cycles per k-block and --mhz (the SM clock).
 Without either only the start spread is printed. At the default clock the clock moves during the kernel,
 so R of the later waves is most trustworthy with the clock locked.
-Waves: CTAs sorted by start time, 188 per wave; with --grid-us (the sync_all kernel) by grid instant instead,
-and a CTA that missed its instant shows up as a wave with fewer than 188 CTAs ("late")."""
+Waves: CTAs sorted by start time, --sms per wave; with --grid-us (the sync_all kernel) by grid instant instead,
+and a CTA that missed its instant shows up as a wave with fewer than --sms CTAs ("late")."""
 import argparse, numpy as np
 ap = argparse.ArgumentParser(); ap.add_argument('file'); ap.add_argument('--mhz', type=float); ap.add_argument('--kblock-ns', type=float)
-ap.add_argument('--grid-us', type=float, default=0); ap.add_argument('--sms', type=int, default=188)
+ap.add_argument('--grid-us', type=float, default=0); ap.add_argument('--sms', type=int, required=True)
 ap.add_argument('--block', type=int, default=0, help='with --grid-us: also print the mean R of the even and odd blocks of N waves'); a = ap.parse_args()
 d = np.fromfile(a.file, dtype=np.uint64).reshape(-1, 4).astype(np.int64)
 d = d[d[:, 3] > 0]; d = d[np.argsort(d[:, 0], kind='stable')]

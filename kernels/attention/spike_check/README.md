@@ -27,6 +27,11 @@ cd /workspace/kernels/attention/spike_check
 
 ## 실행 패턴
 
+> **2026-12-16 변경**: 기본 패턴은 **4,000 ms 연속 켜짐 / 2,000 ms 꺼짐**입니다. NVML 전력은 부하가 걸린 뒤 수평이 되기까지
+> RTX 5090에서 약 1.4초가 걸리므로(내려올 때도 같음), NVML 값을 쓰려면 켜짐을 2초 이상으로 둡니다. 아래의 50 ms / 50 ms 설명은
+> 이전 기본값 기준이고, 인자로 주면 그대로 쓸 수 있습니다. 실행마다 `launches.log`에 모든 커널 launch의 시각이 남고,
+> `SCOPE=1`이면 burst 시작에 맞춰 스코프를 한 번 받아 `scope_burst_analysis.png`를 만듭니다.
+
 기본은 **50 ms 켜짐 / 50 ms 꺼짐**을 20초 반복합니다.
 
 - 켜지는 순간과 꺼지는 순간: 유휴 ↔ 부하 전환(load step)에서의 전압 droop / overshoot
@@ -50,7 +55,8 @@ cd /workspace/kernels/attention/spike_check
 | `FORCE` | 0 | 1이면 "GPU 사용 중" 검사를 건너뜀 |
 | `LOCK_MHZ` | 없음 | 지정하면 그 실행 동안만 클록 고정, 끝나면 자동 해제. 기본은 고정 안 함 |
 | `LAYERS` | 8 | decode 전용. 번갈아 읽을 KV cache 개수 |
-| `MEM_GB` | 40 | decode 전용. KV cache 전체 메모리 한도 |
+| `MEM_GB` | GPU 메모리의 90% | decode 전용. KV cache 전체 메모리 한도 (GB). 기본값은 `nvidia-smi`로 읽은 해당 GPU 메모리의 90% |
+| `SCOPE` | 0 | 1이면 실행 중간에 오실로스코프(DSOX1202A) 파형을 1회 받아 결과 폴더에 `scope_burst.npz`, `.png`, `scope.txt`로 저장 (스코프 설정은 바꾸지 않음) |
 | `AUTO` | 0 | `run_all.sh` 전용. 1이면 Enter를 묻지 않고 `PAUSE`초(기본 5) 간격으로 진행 |
 
 ```bash
@@ -112,7 +118,9 @@ AUTO=1 PAUSE=10 ./run_all.sh dec 15       # decode 전 크기를 15초씩 자동
 
 ## 결과 폴더
 
-실험 1회마다 시각이 붙은 폴더가 `results/` 아래에 생깁니다.
+실험 1회마다 시각이 붙은 폴더가 **GPU 모델별 폴더** `kernels/gpus/<gpu>/attention/spike_check/results/` 아래에 생깁니다
+(`<gpu>`는 `nvidia-smi`의 GPU 이름에서 정해짐: RTX 5090 → `rtx5090`. `kernels/gpus/README.md` 참고).
+이 폴더의 `results/`에는 2026-12-11의 RTX PRO 6000 Blackwell 결과가 그대로 있습니다.
 
 ```
 results/20261211_050324_fwd_B4_S2048/

@@ -50,7 +50,7 @@ __global__ void k(unsigned long long* out, int iters, unsigned zero) {
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t1));
   float s = 0; for (int j = 0; j < 32; ++j) for (int i = 0; i < 4; ++i) s += d[j][i];
   if (threadIdx.x % 32 == 0) out[blockIdx.x * 8 + warp] = t1 - t0;
-  out[188 * 8 + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s) + chk;
+  out[gridDim.x * 8 + (blockIdx.x * 256 + threadIdx.x) % 64] = (unsigned long long)__float_as_uint(s) + chk;
 }
 template <int MODE> void run(const char* name, int grid, int warps, unsigned long long* d, double unit_ld, double unit_mma) {
   const int iters = 4000;
@@ -62,15 +62,16 @@ template <int MODE> void run(const char* name, int grid, int warps, unsigned lon
   std::printf("%-34s warps=%d: %8.1f cycles per iteration (min %.1f max %.1f)  [%g ldmatrix, %g mma per iteration]\n", name, warps,
               c[c.size() / 2], c.front(), c.back(), unit_ld, unit_mma);
 }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main() {
-  unsigned long long* d; cudaMalloc(&d, 188 * 64 + 1024);
+  unsigned long long* d; const int sms = num_sms(); cudaMalloc(&d, sms * 64 + 1024);
   for (int w : {8, 4, 1}) {
-    run<kMma>("MMA step (32 mma)", 188, w, d, 0, 32);
-    run<kLd>("S2R step (8 ldmatrix.x4)", 188, w, d, 8, 0);
-    run<kLdMma>("S2R then MMA, one step", 188, w, d, 8, 32);
-    run<kInter>("S2R interleaved in MMA, one step", 188, w, d, 8, 32);
-    run<kLd1Mma4>("1 ldmatrix + 4 mma", 188, w, d, 1, 4);
-    run<kStage>("stage: 2x(S2R, MMA) + sync", 188, w, d, 16, 64);
-    run<kStageInter>("stage: 2x interleaved + sync", 188, w, d, 16, 64);
+    run<kMma>("MMA step (32 mma)", sms, w, d, 0, 32);
+    run<kLd>("S2R step (8 ldmatrix.x4)", sms, w, d, 8, 0);
+    run<kLdMma>("S2R then MMA, one step", sms, w, d, 8, 32);
+    run<kInter>("S2R interleaved in MMA, one step", sms, w, d, 8, 32);
+    run<kLd1Mma4>("1 ldmatrix + 4 mma", sms, w, d, 1, 4);
+    run<kStage>("stage: 2x(S2R, MMA) + sync", sms, w, d, 16, 64);
+    run<kStageInter>("stage: 2x interleaved + sync", sms, w, d, 16, 64);
   }
 }

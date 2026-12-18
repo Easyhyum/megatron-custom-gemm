@@ -7,4 +7,5 @@ for cfg in as_is scatter_1kb ab_blocks; do
   echo "=== $cfg ==="
   "$T/$cfg/run.sh" "$@"
 done
-python3 "$T/summarize.py"
+source "$T/../../../common/gpu_env.sh"
+python3 "$T/summarize.py" "$GPU_DIR/throttle_gemm/scope_wave_align"

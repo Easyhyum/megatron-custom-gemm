@@ -7,4 +7,5 @@ for cfg in base g2s3_s2r base_sm g2s3_s2r_sm; do
   echo "=== $cfg ==="
   "$T/$cfg/run.sh" "$@"
 done
-python3 "$T/summarize.py"
+source "$T/../../../common/gpu_env.sh"
+python3 "$T/summarize.py" "$GPU_DIR/throttle_gemm/scope_stagger"

@@ -26,13 +26,15 @@ template <int H> __global__ void wr(uint4* w, size_t n) {
     else asm volatile("st.global.L2::cache_hint.v4.b32 [%0], {%1, %1, %1, %1}, %2;" :: "l"(w + i), "r"(x), "l"(pol) : "memory");
   }
 }
+static int num_sms() { int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p; cudaGetDeviceProperties(&p, dev); return p.multiProcessorCount; }   // SM count of the GPU in use (188 on RTX PRO 6000 Blackwell, 170 on RTX 5090)
 int main() {
+  const int sms = num_sms();
   const size_t MB = 1 << 20; uint4 *R, *W; unsigned* o;
   cudaMalloc(&R, 128 * MB); cudaMalloc(&W, 2048 * MB); cudaMalloc(&o, 64); cudaMemset(R, 1, 128 * MB);
   cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
-  auto read_ms = [&](size_t rmb) { cudaEventRecord(e0); rd<<<188, 256>>>(R, rmb * MB / 16, o); cudaEventRecord(e1); cudaEventSynchronize(e1); float ms; cudaEventElapsedTime(&ms, e0, e1); return ms; };
-  auto write = [&](int h, size_t wmb) { if (!wmb) return; size_t n = wmb * MB / 16; if (h == 0) wr<0><<<188, 256>>>(W, n); else wr<1><<<188, 256>>>(W, n); cudaDeviceSynchronize(); };
-  auto prefetch = [&](int h, size_t rmb) { size_t n = rmb * MB / 16; if (h == 1) pf<1><<<188, 256>>>(R, n); if (h == 2) pf<2><<<188, 256>>>(R, n); if (h == 3) pf<3><<<188, 256>>>(R, n); cudaDeviceSynchronize(); };
+  auto read_ms = [&](size_t rmb) { cudaEventRecord(e0); rd<<<sms, 256>>>(R, rmb * MB / 16, o); cudaEventRecord(e1); cudaEventSynchronize(e1); float ms; cudaEventElapsedTime(&ms, e0, e1); return ms; };
+  auto write = [&](int h, size_t wmb) { if (!wmb) return; size_t n = wmb * MB / 16; if (h == 0) wr<0><<<sms, 256>>>(W, n); else wr<1><<<sms, 256>>>(W, n); cudaDeviceSynchronize(); };
+  auto prefetch = [&](int h, size_t rmb) { size_t n = rmb * MB / 16; if (h == 1) pf<1><<<sms, 256>>>(R, n); if (h == 2) pf<2><<<sms, 256>>>(R, n); if (h == 3) pf<3><<<sms, 256>>>(R, n); cudaDeviceSynchronize(); };
   // prep: 0 = read only, 1 = read then prefetch evict_last, 2 = read then prefetch evict_normal, 3 = read then prefetch evict_last per 64 B,
   //       4 = prefetch evict_last only (cold lines, no read)
   const char* nm[] = {"read", "read + pf evict_last", "read + pf evict_normal", "read + pf last / 64 B", "pf evict_last only (cold)"};

@@ -17,7 +17,7 @@ except Exception: pass
 def stat(i, sel):
     v = [r[i] for r in sel]; return (min(v), sum(v) / len(v), max(v)) if v else (float('nan'),) * 3
 busy = [r for r in rows if r[2] >= 50]; idle = [r for r in rows if r[2] < 5]
-gpu = subprocess.run(['nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip().splitlines()[:1]
+gpu = subprocess.run(['nvidia-smi', '-i', os.environ.get('GPU', '0'), '--query-gpu=name,driver_version', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip().splitlines()[:1]
 names = {'fwd': '학습 forward', 'bwd': '학습 backward', 'dec': 'decode'}
 L = [f"# spike_check 결과: {names.get(kind, kind)}, B={B}, S={S}", '',
      f"- 상태: {'정상 종료' if ok else '실패 (종료 코드 ' + rc + ')'}",
